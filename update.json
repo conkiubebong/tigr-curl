@@ -1,10 +1,11 @@
 {
   "name": "tigr-curl",
-  "description": "HTTP/HTTPS client with TLS control and browser impersonation presets for Tigr (WinHttp/libcurl backend).",
+  "description": "HTTP/HTTPS client with TLS control and browser impersonation presets for Tigr (WinHttp on Windows, libcurl on Linux).",
   "latest": "",
   "versions": {},
   "imports": [
-    "tigr_curl"
+    "tigr_curl",
+    "tigr_curl_sys"
   ],
   "verified_targets": []
 }

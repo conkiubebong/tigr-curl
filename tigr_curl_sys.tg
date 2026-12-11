@@ -1,0 +1,16 @@
+# tigr_curl_sys.tg — platform backend selector for tigr-curl.
+#
+# This file is the DEFAULT selection: Windows x64 (WinHttp). A program that
+# targets Linux selects the libcurl backend by placing its own file with this
+# name next to the program source:
+#
+#     # tigr_curl_sys.tg  (Linux)
+#     from tigr_curl.curl_linux import *
+#
+# Both backends export the same surface:
+#   CURL_SYS_NAME: str
+#   curl_sys_do(url, method, hkeys, hvals, body, timeout_ms, follow_redirects,
+#               verify_tls, proxy, http2, tls_min, ciphers, alpn, cookie_header,
+#               out_status, out_hkeys, out_hvals, out_body, out_final_url) -> int
+
+from tigr_curl.curl_win import *

@@ -1,0 +1,355 @@
+# tigr_curl/curl_linux.tg — libcurl backend for tigr-curl. Linux x86-64.
+#
+# Uses libcurl.so.4 (available on every mainstream Linux distro) for HTTP/HTTPS.
+# TLS impersonation with `impersonate = "chrome"/"firefox"/"edge"` sets the actual
+# cipher suite list via CURLOPT_SSL_CIPHER_LIST + CURLOPT_TLS13_CIPHERS when linked
+# against OpenSSL, giving a closer JA3 fingerprint than the Windows/WinHttp backend.
+#
+# Response body and headers are written to anonymous mkstemp files; we read them
+# back after curl_easy_perform and unlink the files.
+
+import mem
+
+CURL_SYS_NAME: str = "linux"
+
+# ---- libcurl option constants ------------------------------------------------
+# CURLOPTTYPE_LONG = 0, CURLOPTTYPE_OBJECTPOINT = 10000, CURLOPTTYPE_OFF_T = 30000
+_CURLOPT_WRITEDATA: int = 10001
+_CURLOPT_URL: int = 10002
+_CURLOPT_PROXY: int = 10004
+_CURLOPT_POSTFIELDS: int = 10015
+_CURLOPT_HTTPHEADER: int = 10023
+_CURLOPT_HEADERDATA: int = 10029
+_CURLOPT_CUSTOMREQUEST: int = 10036
+_CURLOPT_NOBODY: int = 44
+_CURLOPT_FOLLOWLOCATION: int = 52
+_CURLOPT_TIMEOUT_MS: int = 155
+_CURLOPT_SSL_VERIFYPEER: int = 64
+_CURLOPT_SSL_VERIFYHOST: int = 81
+_CURLOPT_HTTP_VERSION: int = 84
+_CURLOPT_SSLVERSION: int = 32
+_CURLOPT_SSL_CIPHER_LIST: int = 10083
+_CURLOPT_TLS13_CIPHERS: int = 10298
+_CURLOPT_POSTFIELDSIZE_LARGE: int = 30120
+
+_CURL_HTTP_VERSION_1_1: int = 2
+_CURL_HTTP_VERSION_2_0: int = 4
+
+_CURL_SSLVERSION_TLSv1_2: int = 6
+_CURL_SSLVERSION_TLSv1_3: int = 7
+
+# CURLINFO constants (CURLINFO_LONG = 0x200000)
+_CURLINFO_RESPONSE_CODE: int = 2097154   # 0x200000 + 2
+
+# ---- Extern declarations: libcurl.so.4 ---------------------------------------
+
+@extern("C", dll="libcurl.so.4")
+def curl_easy_init() -> int:
+    pass
+
+@extern("C", dll="libcurl.so.4")
+def curl_easy_setopt(curl: int, option: i32, value: int) -> i32:
+    pass
+
+@extern("C", dll="libcurl.so.4")
+def curl_easy_perform(curl: int) -> i32:
+    pass
+
+@extern("C", dll="libcurl.so.4")
+def curl_easy_getinfo(curl: int, info: i32, out_ptr: int) -> i32:
+    pass
+
+@extern("C", dll="libcurl.so.4")
+def curl_easy_cleanup(curl: int) -> None:
+    pass
+
+@extern("C", dll="libcurl.so.4")
+def curl_slist_append(list_ptr: int, data: list[u8]) -> int:
+    pass
+
+@extern("C", dll="libcurl.so.4")
+def curl_slist_free_all(list_ptr: int) -> None:
+    pass
+
+# ---- Extern declarations: libc.so.6 -----------------------------------------
+
+@extern("C", dll="libc.so.6")
+def mkstemp(template: list[u8]) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6")
+def fdopen(fd: i32, mode: list[u8]) -> int:
+    pass
+
+@extern("C", dll="libc.so.6")
+def fflush(stream: int) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6")
+def fclose(stream: int) -> i32:
+    pass
+
+@extern("C", dll="libc.so.6")
+def lseek(fd: i32, offset: i64, whence: i32) -> i64:
+    pass
+
+@extern("C", dll="libc.so.6")
+def read(fd: i32, buf: int, count: int) -> int:
+    pass
+
+@extern("C", dll="libc.so.6")
+def unlink(pathname: list[u8]) -> i32:
+    pass
+
+# ---- Internal helpers --------------------------------------------------------
+
+_READ_CHUNK: int = 32768
+
+def _utf8z(text: str) -> list[u8]:
+    """Null-terminated UTF-8 bytes of text."""
+    return text.encode_utf8z()
+
+def _str_to_ptr(text: str) -> int:
+    """Copy text to native memory as a C string. Free with mem.free."""
+    raw: list[u8] = text.encode_utf8z()
+    n: int = len(raw)
+    block: int = mem.alloc(n + 1)
+    for i in range(n):
+        mem.write_u8(block + i, int(raw[i]))
+    return block
+
+def _read_fd_all(fd: i32, out: list[u8]) -> None:
+    """Read all bytes from fd (from current position) into out."""
+    buf: int = mem.alloc(_READ_CHUNK)
+    more: bool = True
+    while more:
+        n: int = read(fd, buf, _READ_CHUNK)
+        if n <= 0:
+            more = False
+        else:
+            for i in range(n):
+                out.append(u8(mem.read_u8(buf + i)))
+    mem.free(buf)
+
+def _bytes_to_str(data: list[u8]) -> str:
+    """Convert ASCII/Latin-1 bytes to str (for HTTP headers)."""
+    out: list[str] = []
+    for b in data:
+        c: int = int(b)
+        if c == 0:
+            break
+        out.append(chr(c))
+    return "".join(out)
+
+def _parse_response_headers(raw: str, out_hkeys: list[str], out_hvals: list[str]) -> None:
+    """Parse raw CRLF headers, keeping only the LAST response's headers
+    (after following redirects) and skipping the status line."""
+    lines: list[str] = raw.split("\r\n")
+    # Collect the last set of headers (after the last "HTTP/" line)
+    last_start: int = 0
+    i: int = 0
+    while i < len(lines):
+        if lines[i].startswith("HTTP/"):
+            last_start = i
+        i += 1
+    j: int = last_start + 1   # skip status line
+    while j < len(lines):
+        line: str = lines[j]
+        if line == "":
+            j += 1
+            continue
+        col: int = line.find(":")
+        if col > 0:
+            out_hkeys.append(line[0:col].strip())
+            out_hvals.append(line[col + 1:].strip())
+        j += 1
+
+def _split_ciphers_tls12_tls13(ciphers: str, out12: list[str], out13: list[str]) -> None:
+    """Split a combined cipher list into TLS 1.2 (non-TLS_ prefix) and TLS 1.3
+    (TLS_ prefix) groups, as libcurl requires separate options for each."""
+    for c in ciphers.split(":"):
+        if c.startswith("TLS_"):
+            out13.append(c)
+        elif c != "":
+            out12.append(c)
+
+# ---- Public sys interface ----------------------------------------------------
+
+def curl_sys_do(
+    url: str,
+    method: str,
+    hkeys: list[str],
+    hvals: list[str],
+    body: list[u8],
+    timeout_ms: int,
+    follow_redirects: bool,
+    verify_tls: bool,
+    proxy: str,
+    http2: bool,
+    tls_min: str,
+    ciphers: str,
+    alpn: list[str],
+    cookie_header: str,
+    out_status: list[int],
+    out_hkeys: list[str],
+    out_hvals: list[str],
+    out_body: list[u8],
+    out_final_url: list[str]
+) -> int:
+    """Perform one HTTP/HTTPS request via libcurl.
+    Returns 0 on success (CURLcode 0) or the negative CURLcode on error."""
+
+    # Create temp files for body and headers
+    body_tmpl: list[u8] = "/tmp/tigr-curl-body-XXXXXX".encode_utf8z()
+    body_fd: i32 = mkstemp(body_tmpl)
+    if int(body_fd) < 0:
+        return -1   # could not create temp file
+
+    hdr_tmpl: list[u8] = "/tmp/tigr-curl-hdr-XXXXXX".encode_utf8z()
+    hdr_fd: i32 = mkstemp(hdr_tmpl)
+    if int(hdr_fd) < 0:
+        unlink(body_tmpl)
+        return -1
+
+    mode_wb: list[u8] = "w+b".encode_utf8z()
+    body_fp: int = fdopen(body_fd, mode_wb)
+    hdr_fp: int = fdopen(hdr_fd, mode_wb)
+
+    # Init curl handle
+    handle: int = curl_easy_init()
+    if handle == 0:
+        fclose(body_fp)
+        fclose(hdr_fp)
+        unlink(body_tmpl)
+        unlink(hdr_tmpl)
+        return -1
+
+    # URL
+    url_ptr: int = _str_to_ptr(url)
+    curl_easy_setopt(handle, i32(_CURLOPT_URL), url_ptr)
+
+    # Method
+    method_ptr: int = _str_to_ptr(method)
+    curl_easy_setopt(handle, i32(_CURLOPT_CUSTOMREQUEST), method_ptr)
+
+    # HEAD requests: tell libcurl not to download body
+    if method == "HEAD":
+        curl_easy_setopt(handle, i32(_CURLOPT_NOBODY), 1)
+
+    # Response output: body → body_fp, headers → hdr_fp
+    curl_easy_setopt(handle, i32(_CURLOPT_WRITEDATA), body_fp)
+    curl_easy_setopt(handle, i32(_CURLOPT_HEADERDATA), hdr_fp)
+
+    # Timeouts
+    curl_easy_setopt(handle, i32(_CURLOPT_TIMEOUT_MS), timeout_ms)
+
+    # Redirects
+    if follow_redirects:
+        curl_easy_setopt(handle, i32(_CURLOPT_FOLLOWLOCATION), 1)
+
+    # TLS verification
+    if not verify_tls:
+        curl_easy_setopt(handle, i32(_CURLOPT_SSL_VERIFYPEER), 0)
+        curl_easy_setopt(handle, i32(_CURLOPT_SSL_VERIFYHOST), 0)
+
+    # TLS minimum version
+    if tls_min == "1.3":
+        curl_easy_setopt(handle, i32(_CURLOPT_SSLVERSION), _CURL_SSLVERSION_TLSv1_3)
+    elif tls_min == "1.2" or tls_min != "":
+        curl_easy_setopt(handle, i32(_CURLOPT_SSLVERSION), _CURL_SSLVERSION_TLSv1_2)
+
+    # Cipher suites (Linux + OpenSSL: provides real fingerprint control)
+    if ciphers != "":
+        c12: list[str] = []
+        c13: list[str] = []
+        _split_ciphers_tls12_tls13(ciphers, c12, c13)
+        if len(c12) > 0:
+            c12_ptr: int = _str_to_ptr(":".join(c12))
+            curl_easy_setopt(handle, i32(_CURLOPT_SSL_CIPHER_LIST), c12_ptr)
+            mem.free(c12_ptr)
+        if len(c13) > 0:
+            c13_ptr: int = _str_to_ptr(":".join(c13))
+            curl_easy_setopt(handle, i32(_CURLOPT_TLS13_CIPHERS), c13_ptr)
+            mem.free(c13_ptr)
+
+    # HTTP version
+    if http2:
+        curl_easy_setopt(handle, i32(_CURLOPT_HTTP_VERSION), _CURL_HTTP_VERSION_2_0)
+    else:
+        curl_easy_setopt(handle, i32(_CURLOPT_HTTP_VERSION), _CURL_HTTP_VERSION_1_1)
+
+    # Proxy
+    if proxy != "":
+        proxy_ptr: int = _str_to_ptr(proxy)
+        curl_easy_setopt(handle, i32(_CURLOPT_PROXY), proxy_ptr)
+        mem.free(proxy_ptr)
+
+    # Request headers + Cookie header
+    h_list: int = 0
+    idx: int = 0
+    while idx < len(hkeys):
+        header_line: list[u8] = (hkeys[idx] + ": " + hvals[idx]).encode_utf8z()
+        h_list = curl_slist_append(h_list, header_line)
+        idx += 1
+    if cookie_header != "":
+        cookie_line: list[u8] = ("Cookie: " + cookie_header).encode_utf8z()
+        h_list = curl_slist_append(h_list, cookie_line)
+    if h_list != 0:
+        curl_easy_setopt(handle, i32(_CURLOPT_HTTPHEADER), h_list)
+
+    # Request body
+    body_block: int = 0
+    if len(body) > 0:
+        body_block = mem.alloc(len(body))
+        for bi in range(len(body)):
+            mem.write_u8(body_block + bi, int(body[bi]))
+        curl_easy_setopt(handle, i32(_CURLOPT_POSTFIELDS), body_block)
+        curl_easy_setopt(handle, i32(_CURLOPT_POSTFIELDSIZE_LARGE), len(body))
+
+    # Perform the request
+    curl_res: i32 = curl_easy_perform(handle)
+
+    # Free resources no longer needed
+    if body_block != 0:
+        mem.free(body_block)
+    if h_list != 0:
+        curl_slist_free_all(h_list)
+    mem.free(url_ptr)
+    mem.free(method_ptr)
+
+    if int(curl_res) != 0:
+        curl_easy_cleanup(handle)
+        fclose(body_fp)
+        fclose(hdr_fp)
+        unlink(body_tmpl)
+        unlink(hdr_tmpl)
+        return -int(curl_res)
+
+    # Get HTTP status code
+    code_buf: int = mem.alloc(8)
+    curl_easy_getinfo(handle, i32(_CURLINFO_RESPONSE_CODE), code_buf)
+    out_status.append(int(mem.read_i64(code_buf)))
+    mem.free(code_buf)
+
+    curl_easy_cleanup(handle)
+
+    # Read body from temp file
+    fflush(body_fp)
+    lseek(body_fd, i64(0), i32(0))   # SEEK_SET = 0
+    _read_fd_all(body_fd, out_body)
+    fclose(body_fp)
+    unlink(body_tmpl)
+
+    # Read and parse headers from temp file
+    hdr_raw_bytes: list[u8] = []
+    fflush(hdr_fp)
+    lseek(hdr_fd, i64(0), i32(0))
+    _read_fd_all(hdr_fd, hdr_raw_bytes)
+    fclose(hdr_fp)
+    unlink(hdr_tmpl)
+
+    hdr_str: str = _bytes_to_str(hdr_raw_bytes)
+    _parse_response_headers(hdr_str, out_hkeys, out_hvals)
+
+    out_final_url.append(url)
+    return 0

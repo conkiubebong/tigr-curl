@@ -1,0 +1,322 @@
+# tigr_curl/curl_core.tg — platform-neutral types, impersonation presets and public API.
+#
+# Platform dispatch: imports from `tigr_curl_sys` (a file at the module root).
+# Windows programs get `tigr_curl_sys.tg` → WinHttp backend by default.
+# Linux programs place their own `tigr_curl_sys.tg` next to the program:
+#
+#     # tigr_curl_sys.tg  (Linux)
+#     from tigr_curl.curl_linux import *
+#
+
+from tigr_curl_sys import CURL_SYS_NAME, curl_sys_do
+
+# ---- Impersonation preset cipher lists (OpenSSL/libcurl format) --------------
+# Chrome 120 / Edge (Chromium) cipher suite order
+_CHROME_CIPHERS: str = "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA20_POLY1305_SHA256:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-RSA-AES128-SHA:ECDHE-RSA-AES256-SHA:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA"
+# Firefox 120 cipher suite order
+_FIREFOX_CIPHERS: str = "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA:DES-CBC3-SHA"
+
+_H2_ALPN: list[str] = ["h2", "http/1.1"]
+
+# ---- Public data types -------------------------------------------------------
+
+class CurlRequest:
+    """An HTTP request with all options. All fields have sane defaults."""
+
+    url: str
+    method: str
+    headers: dict[str, str]
+    body: list[u8]
+    timeout_ms: int
+    follow_redirects: bool
+    verify_tls: bool
+    proxy: str
+    http_version: str    # "1.1", "2", or "" (auto)
+    tls_min: str         # "1.2", "1.3", or "" (system default)
+    ciphers: str         # OpenSSL-style cipher list, or "" (system default)
+    alpn: list[str]      # ALPN protocols list; empty = system default
+    cookies: dict[str, str]
+    impersonate: str     # "chrome", "firefox", "edge", or "" (off)
+
+    def __init__(self) -> None:
+        self.url = ""
+        self.method = "GET"
+        self.headers = {}
+        self.body = []
+        self.timeout_ms = 30000
+        self.follow_redirects = True
+        self.verify_tls = True
+        self.proxy = ""
+        self.http_version = ""
+        self.tls_min = ""
+        self.ciphers = ""
+        self.alpn = []
+        self.cookies = {}
+        self.impersonate = ""
+
+
+class CurlResponse:
+    """An HTTP response."""
+
+    status: int          # HTTP status code, or 0/-1 on network error
+    url: str             # final URL after redirects
+    headers: dict[str, str]
+    body: list[u8]
+    encoding: str        # detected charset, e.g. "utf-8"; "" if unknown
+
+    def __init__(self) -> None:
+        self.status = 0
+        self.url = ""
+        self.headers = {}
+        self.body = []
+        self.encoding = ""
+
+
+class CurlSession:
+    """A session that shares a cookie jar across requests."""
+
+    cookies: dict[str, str]
+
+    def __init__(self) -> None:
+        self.cookies = {}
+
+    def get(self, url: str, timeout_ms: int = 30000) -> CurlResponse:
+        """GET request through this session."""
+        req: CurlRequest = CurlRequest()
+        req.url = url
+        req.method = "GET"
+        req.timeout_ms = timeout_ms
+        return _session_do(self, req)
+
+    def post(self, url: str, body: list[u8], timeout_ms: int = 30000) -> CurlResponse:
+        """POST request through this session."""
+        req: CurlRequest = CurlRequest()
+        req.url = url
+        req.method = "POST"
+        req.body = body
+        req.timeout_ms = timeout_ms
+        return _session_do(self, req)
+
+    def request(self, req: CurlRequest) -> CurlResponse:
+        """Arbitrary request through this session (cookies merged)."""
+        return _session_do(self, req)
+
+
+# ---- Impersonation preset logic ----------------------------------------------
+
+def _apply_impersonate(req: CurlRequest) -> None:
+    """Modify `req` in-place with the chosen browser's TLS/HTTP fingerprint."""
+    name: str = req.impersonate.lower()
+    if name == "" or name == "none":
+        return
+    if name == "chrome" or name == "edge":
+        req.tls_min = "1.2"
+        req.ciphers = _CHROME_CIPHERS
+        req.alpn = _H2_ALPN
+        if req.http_version == "":
+            req.http_version = "2"
+    elif name == "firefox":
+        req.tls_min = "1.2"
+        req.ciphers = _FIREFOX_CIPHERS
+        req.alpn = _H2_ALPN
+        if req.http_version == "":
+            req.http_version = "2"
+
+
+# ---- Cookie handling ---------------------------------------------------------
+
+def _cookie_header(session_jar: dict[str, str], req_cookies: dict[str, str]) -> str:
+    """Build the Cookie header value from session jar + per-request cookies."""
+    parts: list[str] = []
+    for name in session_jar.keys():
+        parts.append(name + "=" + session_jar[name])
+    for name in req_cookies.keys():
+        parts.append(name + "=" + req_cookies[name])
+    return "; ".join(parts)
+
+
+def _update_session_cookies(session: CurlSession, hkeys: list[str], hvals: list[str]) -> None:
+    """Extract Set-Cookie headers from a response and update the session jar."""
+    i: int = 0
+    while i < len(hkeys):
+        if hkeys[i].lower() == "set-cookie":
+            _add_one_cookie(session, hvals[i])
+        i += 1
+
+
+def _add_one_cookie(session: CurlSession, set_cookie_val: str) -> None:
+    """Parse a Set-Cookie value and add name=value to the session jar."""
+    semi: int = set_cookie_val.find(";")
+    nv_str: str = set_cookie_val
+    if semi >= 0:
+        nv_str = set_cookie_val[0:semi].strip()
+    eq: int = nv_str.find("=")
+    if eq > 0:
+        cname: str = nv_str[0:eq].strip()
+        cval: str = nv_str[eq + 1:].strip()
+        if cname != "":
+            session.cookies[cname] = cval
+
+
+# ---- Internal request dispatcher ---------------------------------------------
+
+def _do(req: CurlRequest) -> CurlResponse:
+    """Execute a CurlRequest and return a CurlResponse."""
+    _apply_impersonate(req)
+
+    hkeys: list[str] = []
+    hvals: list[str] = []
+    for hname in req.headers.keys():
+        hkeys.append(hname)
+        hvals.append(req.headers[hname])
+
+    cookiehdr: str = _cookie_header({}, req.cookies)
+    http2: bool = req.http_version == "2"
+
+    out_status: list[int] = []
+    out_hkeys: list[str] = []
+    out_hvals: list[str] = []
+    out_body: list[u8] = []
+    out_url: list[str] = []
+
+    ret: int = curl_sys_do(
+        req.url, req.method,
+        hkeys, hvals,
+        req.body, req.timeout_ms,
+        req.follow_redirects, req.verify_tls,
+        req.proxy, http2, req.tls_min,
+        req.ciphers, req.alpn, cookiehdr,
+        out_status, out_hkeys, out_hvals, out_body, out_url
+    )
+
+    resp: CurlResponse = CurlResponse()
+    if ret != 0:
+        resp.status = -1
+        return resp
+
+    if len(out_status) > 0:
+        resp.status = out_status[0]
+    if len(out_url) > 0:
+        resp.url = out_url[0]
+    else:
+        resp.url = req.url
+    resp.body = out_body
+    resp.encoding = _detect_encoding(out_hkeys, out_hvals)
+
+    i2: int = 0
+    while i2 < len(out_hkeys):
+        resp.headers[out_hkeys[i2]] = out_hvals[i2]
+        i2 += 1
+
+    return resp
+
+
+def _session_do(session: CurlSession, req: CurlRequest) -> CurlResponse:
+    """Execute a request through a session (cookie jar integration)."""
+    _apply_impersonate(req)
+
+    hkeys: list[str] = []
+    hvals: list[str] = []
+    for hname in req.headers.keys():
+        hkeys.append(hname)
+        hvals.append(req.headers[hname])
+
+    cookiehdr: str = _cookie_header(session.cookies, req.cookies)
+    http2: bool = req.http_version == "2"
+
+    out_status: list[int] = []
+    out_hkeys: list[str] = []
+    out_hvals: list[str] = []
+    out_body: list[u8] = []
+    out_url: list[str] = []
+
+    ret2: int = curl_sys_do(
+        req.url, req.method,
+        hkeys, hvals,
+        req.body, req.timeout_ms,
+        req.follow_redirects, req.verify_tls,
+        req.proxy, http2, req.tls_min,
+        req.ciphers, req.alpn, cookiehdr,
+        out_status, out_hkeys, out_hvals, out_body, out_url
+    )
+
+    resp2: CurlResponse = CurlResponse()
+    if ret2 != 0:
+        resp2.status = -1
+        return resp2
+
+    if len(out_status) > 0:
+        resp2.status = out_status[0]
+    if len(out_url) > 0:
+        resp2.url = out_url[0]
+    else:
+        resp2.url = req.url
+    resp2.body = out_body
+    resp2.encoding = _detect_encoding(out_hkeys, out_hvals)
+
+    j: int = 0
+    while j < len(out_hkeys):
+        resp2.headers[out_hkeys[j]] = out_hvals[j]
+        j += 1
+
+    _update_session_cookies(session, out_hkeys, out_hvals)
+    return resp2
+
+
+def _detect_encoding(hkeys: list[str], hvals: list[str]) -> str:
+    """Extract charset from Content-Type header, or return 'utf-8' as default."""
+    i: int = 0
+    while i < len(hkeys):
+        if hkeys[i].lower() == "content-type":
+            ct: str = hvals[i].lower()
+            cs_idx: int = ct.find("charset=")
+            if cs_idx >= 0:
+                raw: str = ct[cs_idx + 8:]
+                semi: int = raw.find(";")
+                if semi >= 0:
+                    return raw[0:semi].strip()
+                return raw.strip()
+        i += 1
+    return "utf-8"
+
+
+# ---- Public API --------------------------------------------------------------
+
+def curl_get(url: str, timeout_ms: int = 30000, verify_tls: bool = True, proxy: str = "", impersonate: str = "") -> CurlResponse:
+    """Perform an HTTP GET request."""
+    req: CurlRequest = CurlRequest()
+    req.url = url
+    req.method = "GET"
+    req.timeout_ms = timeout_ms
+    req.verify_tls = verify_tls
+    req.proxy = proxy
+    req.impersonate = impersonate
+    return _do(req)
+
+
+def curl_post(url: str, body: list[u8], timeout_ms: int = 30000, verify_tls: bool = True, proxy: str = "", impersonate: str = "") -> CurlResponse:
+    """Perform an HTTP POST request with a byte body."""
+    req: CurlRequest = CurlRequest()
+    req.url = url
+    req.method = "POST"
+    req.body = body
+    req.timeout_ms = timeout_ms
+    req.verify_tls = verify_tls
+    req.proxy = proxy
+    req.impersonate = impersonate
+    return _do(req)
+
+
+def curl_request(req: CurlRequest) -> CurlResponse:
+    """Perform an HTTP request described by a CurlRequest object."""
+    return _do(req)
+
+
+def curl_session() -> CurlSession:
+    """Create a new session with an empty cookie jar."""
+    return CurlSession()
+
+
+def curl_version() -> str:
+    """Return a version string identifying the backend in use."""
+    return "tigr-curl/0.1.0 (" + CURL_SYS_NAME + ")"

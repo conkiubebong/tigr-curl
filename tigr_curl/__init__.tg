@@ -1,0 +1,17 @@
+# tigr_curl/__init__.tg — public entry point for tigr-curl.
+#
+# Import this module with:
+#     import tigr_curl
+#     resp = tigr_curl.curl_get("https://example.com/")
+#
+# Or import individual names:
+#     from tigr_curl import curl_get, curl_post, curl_request, curl_session
+#     from tigr_curl import CurlRequest, CurlResponse, CurlSession, curl_version
+#
+# Platform backend selection (default: Windows / WinHttp):
+# A Linux program selects the libcurl backend by placing a one-line file named
+# `tigr_curl_sys.tg` next to the program source:
+#     from tigr_curl.curl_linux import *
+
+from tigr_curl.curl_core import CurlRequest, CurlResponse, CurlSession
+from tigr_curl.curl_core import curl_get, curl_post, curl_request, curl_session, curl_version

@@ -1,0 +1,211 @@
+# tests/test_curl.tg — unit tests for tigr-curl.
+#
+# Tests are split into structural tests (no network required) and optional
+# live network tests (require internet access, skipped when CURL_TEST_NET=0).
+# Run with:
+#   daomai run tests/test_curl.tg
+# or via the test runner:
+#   powershell -NoProfile -File tests/run_tests.ps1
+
+import tigr_curl
+
+_pass_count: int = 0
+_fail_count: int = 0
+
+def _check(cond: bool, msg: str) -> None:
+    global _pass_count, _fail_count
+    if cond:
+        _pass_count += 1
+        print("PASS  " + msg)
+    else:
+        _fail_count += 1
+        print("FAIL  " + msg)
+
+def _section(name: str) -> None:
+    print("\n--- " + name + " ---")
+
+# ---- Structural tests (no network) ------------------------------------------
+
+def test_request_defaults() -> None:
+    _section("CurlRequest defaults")
+    req: tigr_curl.CurlRequest = tigr_curl.CurlRequest()
+    _check(req.method == "GET", "default method is GET")
+    _check(req.timeout_ms == 30000, "default timeout_ms is 30000")
+    _check(req.follow_redirects, "follow_redirects is True by default")
+    _check(req.verify_tls, "verify_tls is True by default")
+    _check(req.proxy == "", "no proxy by default")
+    _check(req.http_version == "", "http_version empty by default (auto)")
+    _check(req.tls_min == "", "tls_min empty by default")
+    _check(req.ciphers == "", "ciphers empty by default")
+    _check(req.impersonate == "", "no impersonation by default")
+    _check(len(req.body) == 0, "body is empty by default")
+    _check(len(req.headers) == 0, "headers dict is empty by default")
+    _check(len(req.cookies) == 0, "cookies dict is empty by default")
+
+
+def test_response_defaults() -> None:
+    _section("CurlResponse defaults")
+    resp: tigr_curl.CurlResponse = tigr_curl.CurlResponse()
+    _check(resp.status == 0, "default status is 0")
+    _check(resp.url == "", "default url is empty")
+    _check(resp.encoding == "", "default encoding is empty")
+    _check(len(resp.body) == 0, "body is empty by default")
+    _check(len(resp.headers) == 0, "headers dict is empty by default")
+
+
+def test_session_defaults() -> None:
+    _section("CurlSession defaults")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    _check(len(s.cookies) == 0, "new session has empty cookie jar")
+
+
+def test_request_mutation() -> None:
+    _section("CurlRequest field assignment")
+    req: tigr_curl.CurlRequest = tigr_curl.CurlRequest()
+    req.url = "https://example.com/path?q=1"
+    req.method = "POST"
+    req.timeout_ms = 5000
+    req.follow_redirects = False
+    req.verify_tls = False
+    req.proxy = "http://proxy.local:8080"
+    req.impersonate = "chrome"
+    req.http_version = "2"
+    req.tls_min = "1.2"
+    req.headers["Authorization"] = "Bearer token123"
+    req.cookies["session"] = "abc"
+    req.body = [u8(104), u8(101), u8(108), u8(108), u8(111)]   # "hello"
+
+    _check(req.url == "https://example.com/path?q=1", "url set correctly")
+    _check(req.method == "POST", "method set to POST")
+    _check(req.timeout_ms == 5000, "timeout_ms set to 5000")
+    _check(not req.follow_redirects, "follow_redirects set to False")
+    _check(not req.verify_tls, "verify_tls set to False")
+    _check(req.proxy == "http://proxy.local:8080", "proxy set correctly")
+    _check(req.impersonate == "chrome", "impersonate set to chrome")
+    _check(req.http_version == "2", "http_version set to 2")
+    _check(req.tls_min == "1.2", "tls_min set to 1.2")
+    _check("Authorization" in req.headers, "header key present")
+    _check(req.headers["Authorization"] == "Bearer token123", "header value correct")
+    _check("session" in req.cookies, "cookie key present")
+    _check(req.cookies["session"] == "abc", "cookie value correct")
+    _check(len(req.body) == 5, "body has 5 bytes")
+
+
+def test_body_bytes() -> None:
+    _section("Body bytes as list[u8]")
+    req: tigr_curl.CurlRequest = tigr_curl.CurlRequest()
+    req.body = [u8(104), u8(101), u8(108), u8(108), u8(111)]  # "hello"
+    _check(len(req.body) == 5, "body has 5 u8 bytes")
+    _check(int(req.body[0]) == 104, "first byte is 104")
+
+
+def test_version_string() -> None:
+    _section("curl_version")
+    v: str = tigr_curl.curl_version()
+    _check(len(v) > 0, "curl_version returns non-empty string")
+    _check("tigr-curl" in v, "version string contains 'tigr-curl'")
+    # Should name the platform backend
+    _check("windows" in v or "linux" in v, "version names the platform")
+
+
+def test_impersonate_names() -> None:
+    _section("Impersonation preset names (case insensitive)")
+    # Build requests with different impersonate values and check they can be
+    # created and stored without errors (the preset application happens inside
+    # curl_core._apply_impersonate at request time)
+    for preset in ["chrome", "Chrome", "CHROME", "firefox", "Firefox", "edge", "Edge", "", "none"]:
+        req: tigr_curl.CurlRequest = tigr_curl.CurlRequest()
+        req.impersonate = preset
+        _check(req.impersonate == preset, "impersonate stores '" + preset + "'")
+
+
+def test_session_cookies() -> None:
+    _section("Session cookie jar operations")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    s.cookies["user"] = "alice"
+    s.cookies["token"] = "xyz"
+    _check(len(s.cookies) == 2, "session jar holds two cookies")
+    _check(s.cookies["user"] == "alice", "user cookie value")
+    _check(s.cookies["token"] == "xyz", "token cookie value")
+    # Overwrite a cookie
+    s.cookies["user"] = "bob"
+    _check(s.cookies["user"] == "bob", "overwrite cookie value")
+
+
+def run_structural() -> None:
+    test_request_defaults()
+    test_response_defaults()
+    test_session_defaults()
+    test_request_mutation()
+    test_body_bytes()
+    test_version_string()
+    test_impersonate_names()
+    test_session_cookies()
+
+
+# ---- Live network tests (requires internet) ---------------------------------
+# These are separated so the CI can skip them when CURL_TEST_NET is not set.
+
+def test_live_get(base_url: str) -> None:
+    _section("Live GET " + base_url + "/get")
+    resp: tigr_curl.CurlResponse = tigr_curl.curl_get(base_url + "/get", timeout_ms=15000)
+    _check(resp.status == 200, "GET /get returns 200")
+    _check(len(resp.body) > 0, "GET /get has non-empty body")
+    _check(len(resp.headers) > 0, "GET /get returns headers")
+
+
+def test_live_post(base_url: str) -> None:
+    _section("Live POST " + base_url + "/post")
+    body_bytes: list[u8] = [u8(104), u8(101), u8(108), u8(108), u8(111)]   # "hello"
+    resp: tigr_curl.CurlResponse = tigr_curl.curl_post(base_url + "/post", body_bytes, timeout_ms=15000)
+    _check(resp.status == 200, "POST /post returns 200")
+
+
+def test_live_redirect(base_url: str) -> None:
+    _section("Live redirect " + base_url + "/redirect/1")
+    resp: tigr_curl.CurlResponse = tigr_curl.curl_get(base_url + "/redirect/1", timeout_ms=15000)
+    _check(resp.status == 200, "redirect followed → 200")
+
+
+def test_live_impersonate_chrome(base_url: str) -> None:
+    _section("Live impersonate=chrome " + base_url + "/get")
+    resp: tigr_curl.CurlResponse = tigr_curl.curl_get(base_url + "/get", timeout_ms=15000, impersonate="chrome")
+    _check(resp.status == 200, "chrome impersonate GET returns 200")
+
+
+def test_live_session(base_url: str) -> None:
+    _section("Live session cookie jar " + base_url)
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    # Set a cookie via /cookies/set
+    r1: tigr_curl.CurlResponse = s.get(base_url + "/cookies/set?foo=bar", timeout_ms=15000)
+    _check(r1.status == 200, "cookie set request returns 200")
+    # Read it back via /cookies
+    r2: tigr_curl.CurlResponse = s.get(base_url + "/cookies", timeout_ms=15000)
+    _check(r2.status == 200, "cookie read request returns 200")
+
+
+def run_network(base_url: str) -> None:
+    test_live_get(base_url)
+    test_live_post(base_url)
+    test_live_redirect(base_url)
+    test_live_impersonate_chrome(base_url)
+    test_live_session(base_url)
+
+
+# ---- Entry point ------------------------------------------------------------
+
+def main() -> None:
+    run_structural()
+
+    # Uncomment to run live tests (requires internet and httpbin.org):
+    # run_network("https://httpbin.org")
+
+    print("\n========================================")
+    total: int = _pass_count + _fail_count
+    print("Results: " + str(_pass_count) + "/" + str(total) + " passed")
+    if _fail_count > 0:
+        print("FAILED")
+    else:
+        print("OK")
+
+main()
