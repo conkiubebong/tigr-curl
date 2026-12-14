@@ -1,0 +1,40 @@
+# Module map
+
+## Capabilities
+
+Distribution `tigr-curl` exposes `import tigr_curl` (and `import curl`, from the release after v0.1.3). Release-verified target: windows-x64. See the [documentation](docs/README.md).
+
+| Capability | Public API | Windows (WinHttp) | Linux (libcurl) |
+| --- | --- | --- | --- |
+| HTTP/HTTPS GET | `curl_get(url)` | yes | yes |
+| HTTP/HTTPS POST | `curl_post(url, body)` | yes | yes |
+| Arbitrary method | `curl_request(CurlRequest)` | yes | yes |
+| Session / cookie jar | `curl_session()`, `CurlSession.get/post/request` | yes | yes |
+| Custom headers | `CurlRequest.headers` | yes | yes |
+| Timeout | `CurlRequest.timeout_ms` | per phase | whole transfer |
+| Follow redirects | `CurlRequest.follow_redirects` | yes | yes |
+| TLS verify disable | `CurlRequest.verify_tls = False` | yes | yes |
+| HTTP proxy | `CurlRequest.proxy` | passed to WinHttp | passed to libcurl |
+| HTTP/2 | `CurlRequest.http_version = "2"` | no effect observed | yes |
+| TLS min version | `CurlRequest.tls_min` | no effect observed | passed to libcurl |
+| Cipher list | `CurlRequest.ciphers` | ignored | TLS 1.2 names only; `TLS_` names fail |
+| Browser impersonation | `CurlRequest.impersonate = "chrome"/"firefox"/"edge"` | no effect observed | request fails |
+| Response headers | `CurlResponse.headers` | yes | yes |
+| Response body bytes | `CurlResponse.body` | yes | yes |
+| Encoding detection | `CurlResponse.encoding` | yes | yes |
+
+## Source ownership
+
+- `curl/__init__.tg`: main import, re-exports `tigr_curl`
+- `tigr_curl/__init__.tg`: public re-exports
+- `tigr_curl/curl_core.tg`: platform-neutral types and public API
+- `tigr_curl/curl_win.tg`: Windows / WinHttp backend (extern `winhttp.dll`)
+- `tigr_curl/curl_linux.tg`: Linux / libcurl backend (extern `libcurl.so.4`)
+- `tigr_curl_sys/__init__.tg`: platform backend selector (default: Windows)
+- `tests/test_curl.tg`, `tests/run_tests.ps1`: tests
+
+## Dependencies
+
+- No install-time Tigr module dependencies.
+- Windows runtime: `winhttp.dll`, `kernel32.dll` (system built-in).
+- Linux runtime: `libcurl.so.4`, `libc.so.6` (standard distro packages).

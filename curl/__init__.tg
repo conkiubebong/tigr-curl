@@ -1,0 +1,7 @@
+"""curl: the main import of tigr-curl, an HTTP/HTTPS client (WinHttp on Windows, libcurl on Linux).
+
+Re-exports the public API of `tigr_curl`; both names give the same classes and functions. The backend
+is still chosen by the `tigr_curl_sys` import. See docs/README.md."""
+
+from tigr_curl import CurlRequest, CurlResponse, CurlSession
+from tigr_curl import curl_get, curl_post, curl_request, curl_session, curl_version

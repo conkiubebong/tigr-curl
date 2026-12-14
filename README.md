@@ -1,6 +1,6 @@
 # tigr-curl
 
-HTTP/HTTPS client with TLS fingerprint control and browser impersonation presets for Tigr. Uses WinHttp on Windows x64 and libcurl on Linux x64. Useful when you need fine-grained control over cipher suites, ALPN, TLS minimum version, or need to match a browser's TLS/JA3 fingerprint.
+HTTP/HTTPS client for Tigr with a cookie-sharing session and TLS settings. It uses WinHttp on Windows x64 and libcurl on Linux x64. Several TLS and impersonation settings have no effect or fail on one of the two backends; check [TLS and impersonation](curl/docs/tls-and-impersonation.md) before relying on them.
 
 ## Install
 
@@ -8,61 +8,28 @@ HTTP/HTTPS client with TLS fingerprint control and browser impersonation presets
 daomai install tigr-curl
 ```
 
+Linux programs also need a one-line backend file next to their source; see [Platforms](curl/docs/platforms.md).
+
 ## Quick start
 
 ```tigr
-from tigr_curl import curl_get, curl_post, curl_request, curl_session
-from tigr_curl import CurlRequest, CurlResponse
+from tigr_curl import curl_get, CurlResponse
 
-# Simple GET
-resp: CurlResponse = curl_get("https://example.com/")
-print(str(resp.status))   # 200
+def main() -> None:
+    resp: CurlResponse = curl_get("https://example.com/")
+    print(str(resp.status))               # 200, or -1 if the request failed
+    if resp.status == 200:
+        print(resp.body.decode_utf8())
 
-# GET with browser impersonation
-resp2: CurlResponse = curl_get("https://example.com/", 30000, True, "", "chrome")
-
-# Custom request
-req: CurlRequest = CurlRequest()
-req.url = "https://example.com/api"
-req.method = "POST"
-req.headers["Content-Type"] = "application/json"
-req.body = [123, 125]   # b"{}"
-resp3: CurlResponse = curl_request(req)
+main()
 ```
 
-## API
+## Imports
 
-### `curl_get(url: str, timeout_ms: int, verify_tls: bool, proxy: str, impersonate: str) -> CurlResponse`
-Perform a GET request. All parameters after `url` are optional and have sensible defaults (30 s timeout, TLS verification on, no proxy, no impersonation).
+| Import | Gives | Page |
+|---|---|---|
+| `tigr_curl` | requests, responses, sessions | [Getting started](curl/docs/getting-started.md), [Requests](curl/docs/requests.md), [Sessions](curl/docs/sessions.md) |
+| `curl` | the same API under the main name (not in v0.1.3; comes with the next release) | [Getting started](curl/docs/getting-started.md) |
+| `tigr_curl_sys` | the backend selector, replaced by a local file on Linux | [Platforms](curl/docs/platforms.md) |
 
-### `curl_post(url: str, body: list[u8], timeout_ms: int, verify_tls: bool, proxy: str, impersonate: str) -> CurlResponse`
-Perform a POST request with the given body bytes.
-
-### `curl_request(req: CurlRequest) -> CurlResponse`
-Execute a fully configured `CurlRequest`.
-
-### `curl_session() -> CurlSession`
-Create a session that shares a cookie jar across requests.
-
-### `curl_version() -> str`
-Return the backend name and version string (e.g. `"WinHttp/10.0"`).
-
-### `CurlRequest`
-Request configuration. Key fields: `url: str`, `method: str`, `headers: dict[str, str]`, `body: list[u8]`, `timeout_ms: int`, `follow_redirects: bool`, `verify_tls: bool`, `proxy: str`, `http_version: str`, `tls_min: str`, `ciphers: str`, `alpn: list[str]`, `cookies: dict[str, str]`, `impersonate: str` (`"chrome"`, `"firefox"`, `"edge"` or `""`).
-
-### `CurlResponse`
-Response data. Fields: `status: int`, `url: str`, `headers: dict[str, str]`, `body: list[u8]`, `encoding: str`.
-
-### `CurlSession`
-Cookie-sharing session. Methods: `get(url, timeout_ms) -> CurlResponse`, `post(url, body, timeout_ms) -> CurlResponse`, `request(req) -> CurlResponse`.
-
-## Platform support
-
-| Platform | Status |
-|----------|--------|
-| Windows x64 | ✅ |
-| Linux x64 | ✅ |
-| Android ARM64 | ❌ |
-
-## License
-MIT or Apache-2.0 — see LICENSE files.
+Full index: [curl/docs/README.md](curl/docs/README.md). Licence: MIT or Apache-2.0 ([LICENSE-MIT](curl/LICENSE-MIT), [LICENSE-APACHE](curl/LICENSE-APACHE)); upstream notices in [LICENSE-UPSTREAM](curl/LICENSE-UPSTREAM).
