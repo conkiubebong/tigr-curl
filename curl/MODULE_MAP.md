@@ -15,10 +15,10 @@ Distribution `tigr-curl` exposes `import tigr_curl` (and `import curl`, from the
 | Follow redirects | `CurlRequest.follow_redirects` | yes | yes |
 | TLS verify disable | `CurlRequest.verify_tls = False` | yes | yes |
 | HTTP proxy | `CurlRequest.proxy` | passed to WinHttp | passed to libcurl |
-| HTTP/2 | `CurlRequest.http_version = "2"` | no effect observed | yes |
-| TLS min version | `CurlRequest.tls_min` | no effect observed | passed to libcurl |
-| Cipher list | `CurlRequest.ciphers` | ignored | TLS 1.2 names only; `TLS_` names fail |
-| Browser impersonation | `CurlRequest.impersonate = "chrome"/"firefox"/"edge"` | no effect observed | request fails |
+| HTTP/2 | `CurlRequest.http_version = "2"` | yes | yes |
+| TLS min version | `CurlRequest.tls_min` | yes; no TLS 1.3 on Windows 10 | yes |
+| Cipher list | `CurlRequest.ciphers` | ignored | yes |
+| Browser impersonation | `CurlRequest.impersonate = "chrome"/"firefox"/"edge"` | TLS 1.2 minimum and HTTP/2 only | also cipher list; no browser fingerprint |
 | Response headers | `CurlResponse.headers` | yes | yes |
 | Response body bytes | `CurlResponse.body` | yes | yes |
 | Encoding detection | `CurlResponse.encoding` | yes | yes |
@@ -27,11 +27,12 @@ Distribution `tigr-curl` exposes `import tigr_curl` (and `import curl`, from the
 
 - `curl/__init__.tg`: main import, re-exports `tigr_curl`
 - `tigr_curl/__init__.tg`: public re-exports
-- `tigr_curl/curl_core.tg`: platform-neutral types and public API
+- `tigr_curl/curl_core.tg`: platform-neutral types, public API, redirects
+- `tigr_curl/curl_cookies.tg`: URL handling and the scoped cookie jar
 - `tigr_curl/curl_win.tg`: Windows / WinHttp backend (extern `winhttp.dll`)
 - `tigr_curl/curl_linux.tg`: Linux / libcurl backend (extern `libcurl.so.4`)
 - `tigr_curl_sys/__init__.tg`: platform backend selector (default: Windows)
-- `tests/test_curl.tg`, `tests/run_tests.ps1`: tests
+- `tests/`: `run_tests.ps1`, `test_curl.tg`, `test_cookies.tg` and the loopback `test_server.ps1`
 
 ## Dependencies
 

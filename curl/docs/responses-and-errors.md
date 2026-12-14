@@ -5,7 +5,7 @@
 | Field | Meaning |
 |---|---|
 | `status: int` | HTTP status code, or `-1` when no response was received |
-| `url: str` | the URL you requested, also after redirects |
+| `url: str` | the URL of this response: the final one after redirects |
 | `headers: dict[str, str]` | response headers |
 | `body: list[u8]` | the whole body, held in memory |
 | `encoding: str` | charset from `Content-Type`, `"utf-8"` when none is given |

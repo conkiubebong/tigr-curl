@@ -8,7 +8,10 @@
 #     from tigr_curl.curl_linux import *
 #
 
+import time
 from tigr_curl_sys import CURL_SYS_NAME, curl_sys_do
+from tigr_curl.curl_cookies import _Url, _Cookie, _parse_url, _resolve_url, _parse_set_cookie
+from tigr_curl.curl_cookies import _domain_match, _path_match, _secure_context
 
 # ---- Impersonation preset cipher lists (OpenSSL/libcurl format) --------------
 # Chrome 120 / Edge (Chromium) cipher suite order
@@ -17,6 +20,7 @@ _CHROME_CIPHERS: str = "TLS_AES_128_GCM_SHA256:TLS_AES_256_GCM_SHA384:TLS_CHACHA
 _FIREFOX_CIPHERS: str = "TLS_AES_128_GCM_SHA256:TLS_CHACHA20_POLY1305_SHA256:TLS_AES_256_GCM_SHA384:ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-AES256-SHA:ECDHE-RSA-AES256-SHA:ECDHE-ECDSA-AES128-SHA:ECDHE-RSA-AES128-SHA:AES128-GCM-SHA256:AES256-GCM-SHA384:AES128-SHA:AES256-SHA:DES-CBC3-SHA"
 
 _H2_ALPN: list[str] = ["h2", "http/1.1"]
+_MAX_REDIRECTS: int = 30
 
 # ---- Public data types -------------------------------------------------------
 
@@ -59,7 +63,7 @@ class CurlResponse:
     """An HTTP response."""
 
     status: int          # HTTP status code, or 0/-1 on network error
-    url: str             # final URL after redirects
+    url: str             # URL of the response: the final one after redirects
     headers: dict[str, str]
     body: list[u8]
     encoding: str        # detected charset, e.g. "utf-8"; "" if unknown
@@ -73,13 +77,22 @@ class CurlResponse:
 
 
 class CurlSession:
-    """A session that shares a cookie jar across requests."""
+    """A session that keeps cookies across requests.
+
+    `cookies` maps names to values. A cookie set by a server is sent only where its host,
+    Domain, Path and Secure attributes allow. A value you assign yourself has no domain: it
+    goes to the host of each request's URL, but not along a redirect to another host."""
 
     cookies: dict[str, str]
+    _jar: list[_Cookie]           # cookies set by servers
+    _seen: dict[str, str]         # `cookies` as the jar last left it, to notice your changes
+    _manual: dict[str, str]       # values you assigned
 
     def __init__(self) -> None:
         self.cookies = {}
-
+        self._jar = []
+        self._seen = {}
+        self._manual = {}
     def get(self, url: str, timeout_ms: int = 30000) -> CurlResponse:
         """GET request through this session."""
         req: CurlRequest = CurlRequest()
@@ -98,7 +111,7 @@ class CurlSession:
         return _session_do(self, req)
 
     def request(self, req: CurlRequest) -> CurlResponse:
-        """Arbitrary request through this session (cookies merged)."""
+        """Arbitrary request through this session (cookies merged; `req.cookies` win)."""
         return _session_do(self, req)
 
 
@@ -110,13 +123,15 @@ def _apply_impersonate(req: CurlRequest) -> None:
     if name == "" or name == "none":
         return
     if name == "chrome" or name == "edge":
-        req.tls_min = "1.2"
+        if req.tls_min == "":
+            req.tls_min = "1.2"
         req.ciphers = _CHROME_CIPHERS
         req.alpn = _H2_ALPN
         if req.http_version == "":
             req.http_version = "2"
     elif name == "firefox":
-        req.tls_min = "1.2"
+        if req.tls_min == "":
+            req.tls_min = "1.2"
         req.ciphers = _FIREFOX_CIPHERS
         req.alpn = _H2_ALPN
         if req.http_version == "":
@@ -125,143 +140,250 @@ def _apply_impersonate(req: CurlRequest) -> None:
 
 # ---- Cookie handling ---------------------------------------------------------
 
-def _cookie_header(session_jar: dict[str, str], req_cookies: dict[str, str]) -> str:
-    """Build the Cookie header value from session jar + per-request cookies."""
+def _refresh_name(session: CurlSession, name: str) -> None:
+    """Make `cookies[name]` agree with the jar after cookies of that name were removed."""
+    found: bool = False
+    value: str = ""
+    for c in session._jar:
+        if c.name == name:
+            found = True
+            value = c.value
+    if not found and name in session._manual:
+        found = True
+        value = session._manual[name]
+    if found:
+        session.cookies[name] = value
+        session._seen[name] = value
+    else:
+        if name in session.cookies:
+            del session.cookies[name]
+        if name in session._seen:
+            del session._seen[name]
+
+
+def _drop_name(session: CurlSession, name: str) -> None:
+    kept: list[_Cookie] = []
+    for c in session._jar:
+        if c.name != name:
+            kept.append(c)
+    session._jar = kept
+
+
+def _sync_jar(session: CurlSession) -> None:
+    """Apply what the caller changed in `cookies`, then remove expired cookies."""
+    gone: list[str] = []
+    for name in session._seen.keys():
+        if name not in session.cookies:
+            gone.append(name)
+    for name2 in gone:
+        _drop_name(session, name2)
+        del session._seen[name2]
+        if name2 in session._manual:
+            del session._manual[name2]
+    for name3 in session.cookies.keys():
+        value: str = session.cookies[name3]
+        if name3 not in session._seen or session._seen[name3] != value:
+            _drop_name(session, name3)
+            session._manual[name3] = value
+            session._seen[name3] = value
+    now: float = time.time()
+    kept: list[_Cookie] = []
+    expired: list[str] = []
+    for c in session._jar:
+        if c.expires != 0.0 and c.expires <= now:
+            expired.append(c.name)
+        else:
+            kept.append(c)
+    session._jar = kept
+    for name4 in expired:
+        _refresh_name(session, name4)
+
+
+def _store_cookie(session: CurlSession, c: _Cookie, secure_context: bool) -> None:
+    """Add, replace or (when already expired) remove one cookie set by a server."""
+    if not secure_context:
+        # A plain connection may not replace a Secure cookie.
+        for old in session._jar:
+            if old.secure and old.name == c.name and (_domain_match(old, c.domain) or _domain_match(c, old.domain)):
+                if _path_match(old.path, c.path):
+                    return
+    dead: bool = c.expires != 0.0 and c.expires <= time.time()
+    kept: list[_Cookie] = []
+    placed: bool = False
+    for o in session._jar:
+        if o.name == c.name and o.domain == c.domain and o.path == c.path:
+            if not dead:
+                kept.append(c)
+                placed = True
+        else:
+            kept.append(o)
+    if not dead and not placed:
+        kept.append(c)
+    session._jar = kept
+    if dead:
+        _refresh_name(session, c.name)
+    else:
+        session.cookies[c.name] = c.value
+        session._seen[c.name] = c.value
+
+
+def _request_cookie_header(session: CurlSession, u: _Url, proxy: str, own: dict[str, str], own_host: bool) -> str:
+    """The Cookie value for one hop. `own` are the cookies of this request only;
+    they and the hand-assigned values go to the host of the request's URL (`own_host`)."""
+    matching: list[_Cookie] = []
+    named: list[str] = []
+    if u.ok:
+        secure: bool = _secure_context(u, proxy)
+        for c in session._jar:
+            if c.secure and not secure:
+                continue
+            if not _domain_match(c, u.host) or not _path_match(c.path, u.path):
+                continue
+            if own_host and c.name in own:
+                continue
+            # Longer paths first.
+            at: int = len(matching)
+            while at > 0 and len(matching[at - 1].path) < len(c.path):
+                at -= 1
+            matching.insert(at, c)
+            named.append(c.name)
     parts: list[str] = []
-    for name in session_jar.keys():
-        parts.append(name + "=" + session_jar[name])
-    for name in req_cookies.keys():
-        parts.append(name + "=" + req_cookies[name])
+    for m in matching:
+        parts.append(m.name + "=" + m.value)
+    if own_host:
+        for name in session._manual.keys():
+            if name not in named and name not in own:
+                parts.append(name + "=" + session._manual[name])
+        for name2 in own.keys():
+            parts.append(name2 + "=" + own[name2])
     return "; ".join(parts)
-
-
-def _update_session_cookies(session: CurlSession, hkeys: list[str], hvals: list[str]) -> None:
-    """Extract Set-Cookie headers from a response and update the session jar."""
-    i: int = 0
-    while i < len(hkeys):
-        if hkeys[i].lower() == "set-cookie":
-            _add_one_cookie(session, hvals[i])
-        i += 1
-
-
-def _add_one_cookie(session: CurlSession, set_cookie_val: str) -> None:
-    """Parse a Set-Cookie value and add name=value to the session jar."""
-    semi: int = set_cookie_val.find(";")
-    nv_str: str = set_cookie_val
-    if semi >= 0:
-        nv_str = set_cookie_val[0:semi].strip()
-    eq: int = nv_str.find("=")
-    if eq > 0:
-        cname: str = nv_str[0:eq].strip()
-        cval: str = nv_str[eq + 1:].strip()
-        if cname != "":
-            session.cookies[cname] = cval
 
 
 # ---- Internal request dispatcher ---------------------------------------------
 
 def _do(req: CurlRequest) -> CurlResponse:
     """Execute a CurlRequest and return a CurlResponse."""
-    _apply_impersonate(req)
+    # A throw-away jar: cookies set during redirects apply to the following hops.
+    return _session_do(CurlSession(), req)
 
-    hkeys: list[str] = []
-    hvals: list[str] = []
-    for hname in req.headers.keys():
-        hkeys.append(hname)
-        hvals.append(req.headers[hname])
 
-    cookiehdr: str = _cookie_header({}, req.cookies)
-    http2: bool = req.http_version == "2"
-
-    out_status: list[int] = []
-    out_hkeys: list[str] = []
-    out_hvals: list[str] = []
-    out_body: list[u8] = []
-    out_url: list[str] = []
-
-    ret: int = curl_sys_do(
-        req.url, req.method,
-        hkeys, hvals,
-        req.body, req.timeout_ms,
-        req.follow_redirects, req.verify_tls,
-        req.proxy, http2, req.tls_min,
-        req.ciphers, req.alpn, cookiehdr,
-        out_status, out_hkeys, out_hvals, out_body, out_url
-    )
-
+def _failed() -> CurlResponse:
     resp: CurlResponse = CurlResponse()
-    if ret != 0:
-        resp.status = -1
-        return resp
-
-    if len(out_status) > 0:
-        resp.status = out_status[0]
-    if len(out_url) > 0:
-        resp.url = out_url[0]
-    else:
-        resp.url = req.url
-    resp.body = out_body
-    resp.encoding = _detect_encoding(out_hkeys, out_hvals)
-
-    i2: int = 0
-    while i2 < len(out_hkeys):
-        resp.headers[out_hkeys[i2]] = out_hvals[i2]
-        i2 += 1
-
+    resp.status = -1
     return resp
 
 
 def _session_do(session: CurlSession, req: CurlRequest) -> CurlResponse:
-    """Execute a request through a session (cookie jar integration)."""
+    """Execute a request through a session, following redirects one hop at a time so that
+    cookies and credential headers are chosen for the URL of each hop."""
     _apply_impersonate(req)
+    if req.tls_min != "" and req.tls_min != "1.2" and req.tls_min != "1.3":
+        return _failed()
 
-    hkeys: list[str] = []
-    hvals: list[str] = []
-    for hname in req.headers.keys():
-        hkeys.append(hname)
-        hvals.append(req.headers[hname])
+    url: str = req.url
+    method: str = req.method
+    body: list[u8] = req.body
+    first: _Url = _parse_url(url)
+    own: dict[str, str] = {}
+    for name in req.cookies.keys():
+        own[name] = req.cookies[name]
+    _sync_jar(session)
 
-    cookiehdr: str = _cookie_header(session.cookies, req.cookies)
     http2: bool = req.http_version == "2"
+    hops: int = 0
+    dropped_body: bool = False
+    started: float = time.monotonic()
 
-    out_status: list[int] = []
-    out_hkeys: list[str] = []
-    out_hvals: list[str] = []
-    out_body: list[u8] = []
-    out_url: list[str] = []
+    while True:
+        cur: _Url = _parse_url(url)
+        same_host: bool = hops == 0 or (cur.ok and first.ok and cur.host == first.host)
+        same_origin: bool = hops == 0 or (same_host and cur.scheme == first.scheme and cur.port == first.port)
 
-    ret2: int = curl_sys_do(
-        req.url, req.method,
-        hkeys, hvals,
-        req.body, req.timeout_ms,
-        req.follow_redirects, req.verify_tls,
-        req.proxy, http2, req.tls_min,
-        req.ciphers, req.alpn, cookiehdr,
-        out_status, out_hkeys, out_hvals, out_body, out_url
-    )
+        hkeys: list[str] = []
+        hvals: list[str] = []
+        for hname in req.headers.keys():
+            low: str = hname.lower()
+            # As libcurl: credentials and Host are not forwarded to another origin.
+            if not same_origin and (low == "authorization" or low == "cookie" or low == "host"):
+                continue
+            if dropped_body and low == "content-length":
+                continue
+            hkeys.append(hname)
+            hvals.append(req.headers[hname])
 
-    resp2: CurlResponse = CurlResponse()
-    if ret2 != 0:
-        resp2.status = -1
-        return resp2
+        cookiehdr: str = _request_cookie_header(session, cur, req.proxy, own, same_host)
 
-    if len(out_status) > 0:
-        resp2.status = out_status[0]
-    if len(out_url) > 0:
-        resp2.url = out_url[0]
-    else:
-        resp2.url = req.url
-    resp2.body = out_body
-    resp2.encoding = _detect_encoding(out_hkeys, out_hvals)
+        # libcurl's timeout covers the whole transfer; WinHttp's applies to each phase.
+        timeout_ms: int = req.timeout_ms
+        if CURL_SYS_NAME == "linux" and hops > 0 and timeout_ms > 0:
+            timeout_ms -= int((time.monotonic() - started) * 1000.0)
+            if timeout_ms < 1:
+                return _failed()
 
-    j: int = 0
-    while j < len(out_hkeys):
-        resp2.headers[out_hkeys[j]] = out_hvals[j]
-        j += 1
+        out_status: list[int] = []
+        out_hkeys: list[str] = []
+        out_hvals: list[str] = []
+        out_body: list[u8] = []
+        out_url: list[str] = []
 
-    _update_session_cookies(session, out_hkeys, out_hvals)
-    return resp2
+        ret: int = curl_sys_do(
+            url, method,
+            hkeys, hvals,
+            body, timeout_ms,
+            False, req.verify_tls,
+            req.proxy, http2, req.tls_min,
+            req.ciphers, req.alpn, cookiehdr,
+            out_status, out_hkeys, out_hvals, out_body, out_url
+        )
+        if ret != 0 or len(out_status) == 0:
+            return _failed()
 
+        status: int = out_status[0]
+        location: str = ""
+        secure: bool = cur.ok and _secure_context(cur, req.proxy)
+        i: int = 0
+        while i < len(out_hkeys):
+            key: str = out_hkeys[i].lower()
+            if key == "set-cookie":
+                for c in _parse_set_cookie(out_hvals[i], cur, req.proxy):
+                    _store_cookie(session, c, secure)
+                    if same_host and c.name in own:
+                        del own[c.name]
+            elif key == "location" and location == "":
+                location = out_hvals[i]
+            i += 1
+
+        redirect: bool = status == 301 or status == 302 or status == 303 or status == 307 or status == 308
+        if not req.follow_redirects or not redirect or location == "":
+            resp: CurlResponse = CurlResponse()
+            resp.status = status
+            resp.url = url
+            resp.body = out_body
+            resp.encoding = _detect_encoding(out_hkeys, out_hvals)
+            j: int = 0
+            while j < len(out_hkeys):
+                resp.headers[out_hkeys[j]] = out_hvals[j]
+                j += 1
+            return resp
+
+        hops += 1
+        target: str = _resolve_url(url, location)
+        if target == "" or hops > _MAX_REDIRECTS:
+            return _failed()
+        # WinHttp refuses to be redirected from https to http; keep refusing.
+        if CURL_SYS_NAME == "windows" and cur.scheme == "https" and target.startswith("http://"):
+            return _failed()
+
+        # Method and body, as curl_cffi: POST becomes GET on 301/302/303, a method such as
+        # PUT keeps its name but loses the body, and 307/308 repeat the request.
+        verb: str = method.upper()
+        has_body: bool = len(body) > 0 or verb == "POST" or verb == "PUT" or verb == "PATCH"
+        if status == 303 or ((status == 301 or status == 302) and has_body):
+            if verb == "POST":
+                method = "GET"
+            body = []
+            dropped_body = True
+        url = target
 
 def _detect_encoding(hkeys: list[str], hvals: list[str]) -> str:
     """Extract charset from Content-Type header, or return 'utf-8' as default."""

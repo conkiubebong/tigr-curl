@@ -1,7 +1,7 @@
 # tigr_curl/curl_win.tg — WinHttp backend for tigr-curl. Windows x64 only.
 #
 # LIMITATION (documented): TLS impersonation on Windows (WinHttp / Schannel) can set
-# the minimum TLS version and the redirect policy, but it cannot change the cipher suite
+# the minimum TLS version and ask for HTTP/2, but it cannot change the cipher suite
 # order at runtime. The `impersonate` preset therefore does NOT produce a matching JA3
 # fingerprint on Windows. For full cipher-level fingerprint control use the Linux backend
 # (libcurl + OpenSSL).
@@ -20,7 +20,7 @@ _WINHTTP_OPTION_SECURITY_FLAGS: int = 31
 _WINHTTP_OPTION_SECURE_PROTOCOLS: int = 84
 _WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2: int = 2048   # 0x00000800
 _WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3: int = 8192   # 0x00002000
-_WINHTTP_OPTION_MAX_HTTP_VERSION: int = 135
+_WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL: int = 133
 _WINHTTP_PROTOCOL_FLAG_HTTP2: int = 1
 _WINHTTP_ADDREQ_FLAG_ADD: int = 536870912    # 0x20000000
 _WINHTTP_QUERY_STATUS_CODE: int = 19
@@ -114,6 +114,23 @@ def _from_wide_block(addr: int, max_units: int) -> str:
 
 def _write_opt_u32(opt_buf: int, val: int) -> None:
     mem.write_u32(opt_buf, val)
+
+def _set_min_tls(h_session: int, tls_min: str) -> bool:
+    """Restrict the enabled protocols of a session to `tls_min` ("1.2" or "1.3") and newer."""
+    buf: int = mem.alloc(8)
+    ok: bool = False
+    if tls_min == "1.2":
+        _write_opt_u32(buf, _WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 + _WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3)
+        ok = int(WinHttpSetOption(h_session, u32(_WINHTTP_OPTION_SECURE_PROTOCOLS), buf, u32(4))) != 0
+        if not ok:
+            # Windows versions that do not know the TLS 1.3 flag.
+            _write_opt_u32(buf, _WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2)
+            ok = int(WinHttpSetOption(h_session, u32(_WINHTTP_OPTION_SECURE_PROTOCOLS), buf, u32(4))) != 0
+    elif tls_min == "1.3":
+        _write_opt_u32(buf, _WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3)
+        ok = int(WinHttpSetOption(h_session, u32(_WINHTTP_OPTION_SECURE_PROTOCOLS), buf, u32(4))) != 0
+    mem.free(buf)
+    return ok
 
 class _UrlParts:
     ok: bool
@@ -256,6 +273,16 @@ def curl_sys_do(
     if h_session == 0:
         return -int(GetLastError())
 
+    # TLS: minimum protocol version. WinHttp takes this on the session handle only, and a
+    # request must not go out when the requested minimum cannot be applied.
+    if tls_min != "":
+        if not _set_min_tls(h_session, tls_min):
+            code0: int = int(GetLastError())
+            WinHttpCloseHandle(h_session)
+            if code0 == 0:
+                code0 = 87   # ERROR_INVALID_PARAMETER
+            return -code0
+
     # Set timeouts (resolve, connect, send, receive)
     t: i32 = i32(timeout_ms)
     WinHttpSetTimeouts(h_session, t, t, t, t)
@@ -287,13 +314,6 @@ def curl_sys_do(
     # Option buffer (reused for each SetOption call)
     opt_buf: int = mem.alloc(8)
 
-    # TLS: minimum protocol version
-    proto_flags: int = _WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2 + _WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
-    if tls_min == "1.3":
-        proto_flags = _WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
-    _write_opt_u32(opt_buf, proto_flags)
-    WinHttpSetOption(h_request, u32(_WINHTTP_OPTION_SECURE_PROTOCOLS), opt_buf, u32(4))
-
     # TLS: ignore certificate errors in dev/test mode
     if not verify_tls:
         _write_opt_u32(opt_buf, _SECURITY_FLAG_IGNORE_ALL)
@@ -302,12 +322,18 @@ def curl_sys_do(
     # HTTP/2 preference (Windows 10 1607+; silently ignored on older builds)
     if http2:
         _write_opt_u32(opt_buf, _WINHTTP_PROTOCOL_FLAG_HTTP2)
-        WinHttpSetOption(h_request, u32(_WINHTTP_OPTION_MAX_HTTP_VERSION), opt_buf, u32(4))
+        WinHttpSetOption(h_request, u32(_WINHTTP_OPTION_ENABLE_HTTP_PROTOCOL), opt_buf, u32(4))
 
     # Redirect policy
     if not follow_redirects:
         _write_opt_u32(opt_buf, _WINHTTP_REDIRECT_POLICY_NEVER)
-        WinHttpSetOption(h_request, u32(_WINHTTP_OPTION_REDIRECT_POLICY), opt_buf, u32(4))
+        if int(WinHttpSetOption(h_request, u32(_WINHTTP_OPTION_REDIRECT_POLICY), opt_buf, u32(4))) == 0:
+            code_r: int = int(GetLastError())
+            mem.free(opt_buf)
+            WinHttpCloseHandle(h_request)
+            WinHttpCloseHandle(h_connect)
+            WinHttpCloseHandle(h_session)
+            return -code_r
 
     mem.free(opt_buf)
 

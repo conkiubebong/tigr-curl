@@ -30,13 +30,30 @@ main()
 
 A session shares only the cookie jar. Each request opens its own connection.
 
-## Limits of the cookie jar
+## Which cookies are sent
 
-The jar stores `name=value` pairs and nothing else.
+The rules are those of `curl_cffi`, which leaves them to libcurl's cookie engine. Both backends behave the same.
 
-- **No domain, path, `Secure` or expiry handling.** Every cookie in the jar is sent with every request of the session, to any host. Use one session per site, and do not send a session that holds credentials to another host.
-- **Cookies set by a redirect response are not stored.** Only the headers of the final response are read. A login that answers with 302 and `Set-Cookie` leaves the jar empty. Set `follow_redirects = False` and follow the `Location` header yourself.
-- A cookie given in `req.cookies` is added after the jar's cookies; a name present in both is sent twice.
+A cookie set by a server is kept with its scope:
+
+- **Host.** Without a `Domain` attribute it goes back to that host only. With `Domain` it also goes to subdomains. A `Domain` that does not cover the host that sent it, or that has a single label, rejects the cookie.
+- **Path.** `Path`, or the directory of the request path when there is none.
+- **Secure.** Sent over `https` only, and for `localhost`, `127.0.0.1` and `::1` without a proxy, as libcurl does. A plain connection to another host cannot set or replace a `Secure` cookie. The `__Secure-` and `__Host-` name prefixes are enforced.
+- **Expiry.** `Max-Age` and `Expires` are honoured; an expired cookie leaves the jar.
+
+A URL whose host cannot be read unambiguously (`user@host`, `%` escapes, non-ASCII names) gets and stores no server cookies.
+
+## `s.cookies`
+
+`s.cookies` is a `name -> value` view. When two hosts set the same name, both cookies are kept and each goes to its own host; the dictionary shows the one set last. `del s.cookies[name]` or `s.cookies.clear()` removes every cookie of that name.
+
+A value you assign yourself has no domain. It goes to the host of **each URL you request**, whatever that host is, but not along a redirect to another host. A server's cookie of the same name takes its place on that server's host. Use a separate session for a host that must not receive it.
+
+`req.cookies` works the same way for one request: it replaces a jar cookie of the same name and is not stored.
+
+## Redirects
+
+Cookies set by a redirect response are stored, and every hop gets the cookies that match its own URL.
 
 ```tigr
 from tigr_curl import curl_session, CurlSession, CurlRequest, CurlResponse
@@ -45,11 +62,14 @@ def main() -> None:
     s: CurlSession = curl_session()
     req: CurlRequest = CurlRequest()
     req.url = "https://httpbin.org/cookies/set?foo=bar"
-    req.follow_redirects = False
-    resp: CurlResponse = s.request(req)
-    print(str(resp.status) + " " + s.cookies["foo"])   # 302 bar
+    resp: CurlResponse = s.request(req)                 # follows the 302
+    print(str(resp.status) + " " + s.cookies["foo"])    # 200 bar
 
 main()
 ```
 
-You can also fill or clear `s.cookies` directly.
+## Differences from curl_cffi
+
+- `cookies` is a plain dictionary, not a `Cookies` object: there is no way to give a cookie a domain or path, or to read the scope of one.
+- There is no public suffix list, so a server on `a.co.uk` can set a cookie for all of `co.uk`.
+- Non-ASCII host names are not converted; write them in their `xn--` form.

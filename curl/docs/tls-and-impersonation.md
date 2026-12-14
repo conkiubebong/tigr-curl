@@ -5,14 +5,13 @@ What each setting does in the current source, checked on the systems listed in t
 | Setting | Windows (WinHttp) | Linux (libcurl, OpenSSL) |
 |---|---|---|
 | `verify_tls = False` | works | works |
-| `tls_min = "1.3"` | **no effect**: connected with TLS 1.2 | no visible difference: the server already negotiated TLS 1.3 |
-| `ciphers` | ignored | TLS 1.2 names are accepted; a `TLS_...` name makes the request fail |
+| `tls_min = "1.3"` | applied; on Windows 10 the request fails (`-1`) | works |
+| `ciphers` | ignored | works |
 | `alpn` | ignored | ignored |
-| `http_version = "2"` | **no effect**: stayed on HTTP/1.1 | works |
-| `impersonate` | **no visible effect** | **request fails** (`status == -1`) |
+| `http_version = "2"` | offers HTTP/2 | offers HTTP/2 |
+| `impersonate` | TLS 1.2 minimum and HTTP/2 only | also sets the cipher list |
 
-Do not rely on `tls_min` to enforce a minimum TLS version, and do not rely on `impersonate` to look like a browser.
-
+**No preset makes this module look like a browser.** `curl_cffi` uses a patched libcurl (curl-impersonate); the stock WinHttp and libcurl used here cannot reproduce a browser's TLS or HTTP/2 fingerprint.
 ## Certificate checks
 
 Certificates are verified by default. `verify_tls=False` turns the checks off; use it only for testing.
@@ -29,21 +28,21 @@ main()
 
 ## Minimum TLS version
 
-`tls_min` accepts `"1.2"`, `"1.3"` or `""`. On Linux any other non-empty value counts as `"1.2"`. On Windows the backend asks WinHttp for it but does not check whether the option was accepted.
+`tls_min` accepts `"1.2"`, `"1.3"` or `""` (the system default). Any other value gives `status == -1` without sending anything, and so does a minimum the backend cannot apply. WinHttp on Windows 10 cannot connect with TLS 1.3.
 
 ## Cipher list
 
-`ciphers` is a colon-separated OpenSSL-style list, used on Linux only. Names starting with `TLS_` are passed to a separate libcurl option; in the current source that fails, so give TLS 1.2 names only.
+`ciphers` is a colon-separated OpenSSL-style list, used on Linux only. Names starting with `TLS_` select the TLS 1.3 suites, the others the TLS 1.2 ones. A list libcurl rejects gives `status == -1`.
 
 ## HTTP version
 
-On Linux `http_version = "2"` asks for HTTP/2 and any other value asks for HTTP/1.1. On Windows the backend requests HTTP/2 through a WinHttp option but ignores the result, and the connections observed stayed on HTTP/1.1.
+`http_version = "2"` offers HTTP/2; the server may still choose HTTP/1.1. On Linux any other value asks for HTTP/1.1. On Windows any other value leaves WinHttp's default.
 
 ## Browser presets
 
-`impersonate` accepts `"chrome"`, `"edge"` or `"firefox"` in any letter case. `""`, `"none"` and unknown names do nothing. A preset sets `tls_min = "1.2"`, a cipher list, `alpn = ["h2", "http/1.1"]` and, when empty, `http_version = "2"`. `edge` is the same as `chrome`. It changes no request headers, including `User-Agent`.
+`impersonate` accepts `"chrome"`, `"edge"` or `"firefox"` in any letter case. `""`, `"none"` and unknown names do nothing (`curl_cffi` raises an error for an unknown name). A preset sets `tls_min = "1.2"` when it is empty, a cipher list, `alpn = ["h2", "http/1.1"]` and, when empty, `http_version = "2"`. `edge` is the same as `chrome`. It changes no request headers, including `User-Agent`, whereas `curl_cffi` also sends the browser's default headers.
 
-- Windows: WinHttp takes no cipher list, and neither the TLS fingerprint (JA3) nor the HTTP version changes.
-- Linux: the preset's cipher list contains `TLS_...` names, so the request fails as described under [Cipher list](#cipher-list).
+- Windows: WinHttp takes no cipher list, so the TLS fingerprint (JA3) stays that of Windows.
+- Linux: the cipher list is applied. Extension order, curves, GREASE and HTTP/2 settings stay those of the installed libcurl and OpenSSL.
 
 To set a browser `User-Agent`, add it to `req.headers`. That changes the header only, not the TLS fingerprint.

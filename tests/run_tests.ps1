@@ -44,70 +44,41 @@ if ($LASTEXITCODE -ne 0) {
     if ($LASTEXITCODE -ne 0) { $fail++ }
 }
 
-if ($Net) {
-    Write-Host ""
-    Write-Host "=== test_curl_net (live network, requires internet)"
-    # Build a network test variant that enables the live tests
-    $netTestSrc = Join-Path $Tmp 'test_curl_net.tg'
-    @'
-# Auto-generated network test entry point
-import tigr_curl
-
-_pass_count: int = 0
-_fail_count: int = 0
-
-def _check(cond: bool, msg: str) -> None:
-    global _pass_count, _fail_count
-    if cond:
-        _pass_count += 1
-        print("PASS  " + msg)
-    else:
-        _fail_count += 1
-        print("FAIL  " + msg)
-
-def _section(name: str) -> None:
-    print("\n--- " + name + " ---")
-
-def test_live_get(base_url: str) -> None:
-    _section("Live GET " + base_url + "/get")
-    resp: tigr_curl.CurlResponse = tigr_curl.curl_get(base_url + "/get", timeout_ms=15000)
-    _check(resp.status == 200, "GET /get returns 200")
-    _check(len(resp.body) > 0, "GET /get has non-empty body")
-    _check(len(resp.headers) > 0, "GET /get returns headers")
-
-def test_live_post(base_url: str) -> None:
-    _section("Live POST " + base_url + "/post")
-    body_bytes: list[u8] = [104, 101, 108, 108, 111]
-    resp: tigr_curl.CurlResponse = tigr_curl.curl_post(base_url + "/post", body_bytes, timeout_ms=15000)
-    _check(resp.status == 200, "POST /post returns 200")
-
-def test_live_impersonate_chrome(base_url: str) -> None:
-    _section("Live impersonate=chrome " + base_url + "/get")
-    resp: tigr_curl.CurlResponse = tigr_curl.curl_get(base_url + "/get", timeout_ms=15000, impersonate="chrome")
-    _check(resp.status == 200, "chrome impersonate GET returns 200")
-
-def main() -> None:
-    base: str = "https://httpbin.org"
-    test_live_get(base)
-    test_live_post(base)
-    test_live_impersonate_chrome(base)
-    total: int = _pass_count + _fail_count
-    print("\nResults: " + str(_pass_count) + "/" + str(total) + " passed")
-    if _fail_count > 0:
-        print("FAILED")
-    else:
-        print("OK")
-'@ | Set-Content $netTestSrc -Encoding utf8
-    & $Daomai build $netTestSrc @Paths -o "$Tmp\test_curl_net.exe"
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "BUILD FAILED (net)" -ForegroundColor Red
-        $fail++
-    } else {
-        & "$Tmp\test_curl_net.exe"
-        if ($LASTEXITCODE -ne 0) { $fail++ }
+Write-Host ""
+Write-Host "=== test_cookies (loopback test server, no internet)"
+& $Daomai build "tests\test_cookies.tg" @Paths -o "$Tmp\test_cookies.exe"
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "BUILD FAILED" -ForegroundColor Red
+    $fail++
+} else {
+    $portFile = Join-Path $Tmp 'port.txt'
+    $server = Start-Process powershell -PassThru -WindowStyle Hidden -ArgumentList @(
+        '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSScriptRoot\test_server.ps1`"", '-PortFile', "`"$portFile`"")
+    try {
+        for ($i = 0; $i -lt 200 -and -not (Test-Path $portFile); $i++) { Start-Sleep -Milliseconds 100 }
+        if (-not (Test-Path $portFile)) {
+            Write-Host "TEST SERVER DID NOT START" -ForegroundColor Red
+            $fail++
+        } else {
+            & "$Tmp\test_cookies.exe" (Get-Content $portFile)
+            if ($LASTEXITCODE -ne 0) { $fail++ }
+        }
+    } finally {
+        Stop-Process -Id $server.Id -Force -ErrorAction SilentlyContinue
     }
 }
 
+if ($Net) {
+    Write-Host ""
+    Write-Host "=== test_curl --net (live network, requires internet and httpbin.org)"
+    if (Test-Path "$Tmp\test_curl.exe") {
+        & "$Tmp\test_curl.exe" --net
+        if ($LASTEXITCODE -ne 0) { $fail++ }
+    } else {
+        Write-Host "SKIPPED: test_curl did not build" -ForegroundColor Red
+        $fail++
+    }
+}
 Remove-Item -Recurse -Force $Tmp -ErrorAction SilentlyContinue
 
 Write-Host ""

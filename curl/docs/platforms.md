@@ -3,7 +3,7 @@
 | Platform | Backend | Status |
 |---|---|---|
 | Windows x64 | `winhttp.dll` | release-verified target (`verified_targets` in `update.json`); default |
-| Linux x64 | `libcurl.so.4` | not a release-verified target; needs the selector file below; [presets fail](tls-and-impersonation.md) |
+| Linux x64 | `libcurl.so.4` | not a release-verified target; needs the selector file below |
 | Android ARM64 | none | not supported |
 
 ## Selecting the Linux backend

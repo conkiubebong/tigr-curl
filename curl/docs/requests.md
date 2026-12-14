@@ -29,7 +29,7 @@ main()
 | `method: str` | `"GET"` | sent as given |
 | `headers: dict[str, str]` | empty | extra request headers |
 | `body: list[u8]` | empty | request body; empty means none |
-| `cookies: dict[str, str]` | empty | joined into one `Cookie` header |
+| `cookies: dict[str, str]` | empty | sent to the host of `url`; see [Sessions](sessions.md#scookies) |
 | `timeout_ms: int` | `30000` | see [Timeouts](#timeouts) |
 | `follow_redirects: bool` | `True` | see [Redirects](#redirects) |
 | `verify_tls: bool` | `True` | [certificate checks](tls-and-impersonation.md#certificate-checks) |
@@ -43,11 +43,23 @@ main()
 ## Timeouts
 
 - Windows: `timeout_ms` is applied separately to name resolution, connect, send and receive, so a whole request can take longer.
-- Linux: `timeout_ms` limits the whole transfer.
+- Linux: `timeout_ms` limits the whole transfer, redirects included.
 
 ## Redirects
 
-With `follow_redirects = True` the backend follows redirects and you receive the last response. With `False` you receive the 3xx response itself. In both cases `resp.url` is the URL you asked for, not the one reached.
+With `follow_redirects = True` redirects are followed and you receive the last response; `resp.url` is the URL reached. With `False` you receive the 3xx response itself.
+
+Redirects behave as in `curl_cffi`:
+
+| | |
+|---|---|
+| 301, 302 | a `POST` becomes `GET` without a body; `PUT` and `PATCH` keep their name but lose the body |
+| 303 | the body is dropped and `POST` becomes `GET`; other methods keep their name |
+| 307, 308 | method and body are repeated |
+| another host, port or scheme | your `Authorization`, `Cookie` and `Host` headers are not sent; other headers are |
+| limit | 30 redirects, then `status == -1` |
+
+On Windows a redirect from `https` to `http` is refused (`status == -1`); on Linux it is followed. Only `http` and `https` targets are followed. Each hop is a new connection.
 
 ```tigr
 from tigr_curl import curl_request, CurlRequest

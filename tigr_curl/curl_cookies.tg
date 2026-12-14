@@ -1,0 +1,326 @@
+# tigr_curl/curl_cookies.tg - URL handling and the scoped cookie jar.
+#
+# The rules follow libcurl's cookie engine, which curl_cffi uses: a cookie is sent only to
+# the host (or Domain) and Path that it belongs to, and a Secure cookie only over a secure
+# connection. A URL whose host cannot be read unambiguously gets no jar cookies.
+
+import time
+
+# ---- URLs --------------------------------------------------------------------
+
+class _Url:
+    ok: bool              # True when the scheme and host were read unambiguously
+    scheme: str           # "http" or "https"
+    authority: str        # as written
+    host: str             # lower case, without port or IPv6 brackets
+    port: int
+    path: str             # without query and fragment
+    query: str            # "" or "?..."
+
+    def __init__(self) -> None:
+        self.ok = False
+        self.scheme = ""
+        self.authority = ""
+        self.host = ""
+        self.port = 0
+        self.path = "/"
+        self.query = ""
+
+def _is_digits(text: str) -> bool:
+    if text == "":
+        return False
+    for ch in text:
+        if ch < "0" or ch > "9":
+            return False
+    return True
+
+def _only(text: str, allowed: str) -> bool:
+    for ch in text:
+        if ch not in allowed:
+            return False
+    return True
+
+def _parse_url(url: str) -> _Url:
+    u: _Url = _Url()
+    sep: int = url.find("://")
+    if sep < 1:
+        return u
+    u.scheme = url[0:sep].lower()
+    if u.scheme != "http" and u.scheme != "https":
+        return u
+    rest: str = url[sep + 3:]
+    frag: int = rest.find("#")
+    if frag >= 0:
+        rest = rest[0:frag]
+    end: int = 0
+    while end < len(rest) and rest[end] != "/" and rest[end] != "?":
+        end += 1
+    u.authority = rest[0:end]
+    tail: str = rest[end:]
+    q: int = tail.find("?")
+    if q >= 0:
+        u.query = tail[q:]
+        tail = tail[0:q]
+    if tail != "":
+        u.path = tail
+
+    host: str = u.authority.lower()
+    port: str = ""
+    if host.startswith("["):
+        close: int = host.find("]")
+        if close < 0:
+            return u
+        after: str = host[close + 1:]
+        host = host[1:close]
+        if after != "":
+            if not after.startswith(":"):
+                return u
+            port = after[1:]
+        if not _only(host, "0123456789abcdef:."):
+            return u
+    else:
+        col: int = host.find(":")
+        if col >= 0:
+            port = host[col + 1:]
+            host = host[0:col]
+        if not _only(host, "abcdefghijklmnopqrstuvwxyz0123456789.-_"):
+            return u
+    if host == "" or (port != "" and not _is_digits(port)):
+        return u
+    u.host = host
+    if port != "":
+        u.port = int(port)
+    elif u.scheme == "https":
+        u.port = 443
+    else:
+        u.port = 80
+    u.ok = True
+    return u
+
+def _remove_dot_segments(path: str) -> str:
+    parts: list[str] = path.split("/")
+    out: list[str] = []
+    i: int = 1
+    while i < len(parts):
+        seg: str = parts[i]
+        last: bool = i == len(parts) - 1
+        if seg == "." or seg == "..":
+            if seg == ".." and len(out) > 0:
+                out.pop()
+            if last:
+                out.append("")
+        else:
+            out.append(seg)
+        i += 1
+    return "/" + "/".join(out)
+
+def _join_url(scheme: str, authority: str, path: str, query: str) -> str:
+    return scheme + "://" + authority + _remove_dot_segments(path) + query
+
+def _resolve_url(base: str, location: str) -> str:
+    """The URL a Location header points to, or "" when it is not http(s)."""
+    ref: str = location.strip()
+    frag: int = ref.find("#")
+    if frag >= 0:
+        ref = ref[0:frag]
+    ref = ref.replace(" ", "%20")
+    b: _Url = _parse_url(base)
+    end: int = 0
+    while end < len(ref) and ref[end] != "/" and ref[end] != "?":
+        end += 1
+    if ref[0:end].find(":") >= 0:
+        absolute: _Url = _parse_url(ref)
+        if absolute.scheme != "http" and absolute.scheme != "https":
+            return ""
+        if absolute.authority == "":
+            return ""
+        return _join_url(absolute.scheme, absolute.authority, absolute.path, absolute.query)
+    if ref.startswith("//"):
+        return _resolve_url(base, b.scheme + ":" + ref)
+    query: str = ""
+    q: int = ref.find("?")
+    if q >= 0:
+        query = ref[q:]
+        ref = ref[0:q]
+    path: str = ref
+    if ref == "":
+        path = b.path
+    elif not ref.startswith("/"):
+        cut: int = len(b.path) - 1
+        while cut > 0 and b.path[cut] != "/":
+            cut -= 1
+        path = b.path[0:cut] + "/" + ref
+    return _join_url(b.scheme, b.authority, path, query)
+
+# ---- Cookie jar --------------------------------------------------------------
+
+class _Cookie:
+    name: str
+    value: str
+    domain: str
+    subdomains: bool      # True when a Domain attribute was given
+    path: str
+    secure: bool
+    expires: float        # seconds since 1970; 0.0 = until the session ends
+
+    def __init__(self) -> None:
+        self.name = ""
+        self.value = ""
+        self.domain = ""
+        self.subdomains = False
+        self.path = "/"
+        self.secure = False
+        self.expires = 0.0
+
+_MONTHS: list[str] = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+
+def _date_seconds(text: str) -> float:
+    """A cookie date as seconds since 1970, or -1.0 when it cannot be read."""
+    spaced: list[str] = []
+    for ch in text.lower():
+        if (ch >= "0" and ch <= "9") or (ch >= "a" and ch <= "z") or ch == ":":
+            spaced.append(ch)
+        else:
+            spaced.append(" ")
+    day: int = 0
+    month: int = 0
+    year: int = -1
+    clock: int = -1
+    for tok in "".join(spaced).split(" "):
+        if tok == "":
+            continue
+        hms: list[str] = tok.split(":")
+        if len(hms) == 3 and clock < 0:
+            if _is_digits(hms[0]) and _is_digits(hms[1]) and _is_digits(hms[2]):
+                clock = int(hms[0]) * 3600 + int(hms[1]) * 60 + int(hms[2])
+        elif _is_digits(tok) and len(tok) <= 2 and day == 0:
+            day = int(tok)
+        elif _is_digits(tok) and (len(tok) == 2 or len(tok) == 4) and year < 0:
+            year = int(tok)
+            if len(tok) == 2:
+                if year >= 70:
+                    year += 1900
+                else:
+                    year += 2000
+        elif len(tok) >= 3 and month == 0 and tok[0:3] in _MONTHS:
+            month = _MONTHS.index(tok[0:3]) + 1
+    if day < 1 or day > 31 or month == 0 or year < 1601 or clock < 0:
+        return -1.0
+    y: int = year
+    m: int = month - 3
+    if m < 0:
+        m += 12
+        y -= 1
+    days: int = y * 365 + y // 4 - y // 100 + y // 400 + (153 * m + 2) // 5 + day - 1 - 719468
+    return float(days * 86400 + clock)
+
+def _is_ip(host: str) -> bool:
+    if ":" in host:
+        return True
+    parts: list[str] = host.split(".")
+    return _is_digits(parts[len(parts) - 1])
+
+def _secure_context(u: _Url, proxy: str) -> bool:
+    """As libcurl: https, or a loopback address reached without a proxy."""
+    if u.scheme == "https":
+        return True
+    return proxy == "" and (u.host == "localhost" or u.host == "127.0.0.1" or u.host == "::1")
+
+def _domain_match(c: _Cookie, host: str) -> bool:
+    if host == c.domain:
+        return True
+    return c.subdomains and not _is_ip(host) and host.endswith("." + c.domain)
+
+def _path_match(cookie_path: str, path: str) -> bool:
+    if cookie_path == "/" or path == cookie_path:
+        return True
+    return path.startswith(cookie_path + "/")
+
+def _default_path(path: str) -> str:
+    cut: int = len(path) - 1
+    while cut > 0 and path[cut] != "/":
+        cut -= 1
+    if cut <= 0:
+        return "/"
+    return path[0:cut]
+
+def _parse_set_cookie(line: str, u: _Url, proxy: str) -> list[_Cookie]:
+    """The cookie that `u` may set with this Set-Cookie value: one item, or none."""
+    none: list[_Cookie] = []
+    if not u.ok:
+        return none
+    parts: list[str] = line.split(";")
+    eq: int = parts[0].find("=")
+    if eq < 1:
+        return none
+    c: _Cookie = _Cookie()
+    c.name = parts[0][0:eq].strip()
+    c.value = parts[0][eq + 1:].strip()
+    if c.name == "":
+        return none
+    c.domain = u.host
+    c.path = _default_path(u.path)
+    domain_given: bool = False
+    path_given: str = ""
+    max_age_given: bool = False
+    i: int = 1
+    while i < len(parts):
+        attr: str = parts[i]
+        i += 1
+        val: str = ""
+        at: int = attr.find("=")
+        if at >= 0:
+            val = attr[at + 1:].strip()
+            attr = attr[0:at]
+        key: str = attr.strip().lower()
+        if key == "secure":
+            c.secure = True
+        elif key == "domain" and val != "":
+            d: str = val.lower()
+            if d.startswith("."):
+                d = d[1:]
+            domain_given = True
+            if _is_ip(u.host):
+                if d != u.host:
+                    return none
+            else:
+                # Without a public suffix list, refuse single-label domains.
+                dotted: bool = d.find(".") > 0 and not d.endswith(".")
+                if not dotted and d != "localhost":
+                    return none
+                if u.host != d and not u.host.endswith("." + d):
+                    return none
+                c.domain = d
+                c.subdomains = True
+        elif key == "path" and val.startswith("/"):
+            if len(val) > 1 and val.endswith("/"):
+                val = val[0:len(val) - 1]
+            c.path = val
+            path_given = val
+        elif key == "max-age":
+            negative: bool = val.startswith("-")
+            digits: str = val
+            if negative:
+                digits = val[1:]
+            if _is_digits(digits):
+                max_age_given = True
+                if negative or digits.strip("0") == "":
+                    c.expires = 1.0
+                elif len(digits) > 10:
+                    c.expires = 0.0
+                else:
+                    c.expires = time.time() + float(int(digits))
+        elif key == "expires" and not max_age_given:
+            when: float = _date_seconds(val)
+            if when >= 0.0:
+                if when < 1.0:
+                    when = 1.0
+                c.expires = when
+    if c.secure and not _secure_context(u, proxy):
+        return none
+    if c.name.startswith("__Secure-") and not c.secure:
+        return none
+    if c.name.startswith("__Host-") and (not c.secure or domain_given or path_given != "/"):
+        return none
+    one: list[_Cookie] = [c]
+    return one

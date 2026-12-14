@@ -29,11 +29,11 @@ _CURLOPT_SSL_VERIFYHOST: int = 81
 _CURLOPT_HTTP_VERSION: int = 84
 _CURLOPT_SSLVERSION: int = 32
 _CURLOPT_SSL_CIPHER_LIST: int = 10083
-_CURLOPT_TLS13_CIPHERS: int = 10298
+_CURLOPT_TLS13_CIPHERS: int = 10276
 _CURLOPT_POSTFIELDSIZE_LARGE: int = 30120
 
 _CURL_HTTP_VERSION_1_1: int = 2
-_CURL_HTTP_VERSION_2_0: int = 4
+_CURL_HTTP_VERSION_2_0: int = 3
 
 _CURL_SSLVERSION_TLSv1_2: int = 6
 _CURL_SSLVERSION_TLSv1_3: int = 7
@@ -252,11 +252,14 @@ def curl_sys_do(
         curl_easy_setopt(handle, i32(_CURLOPT_SSL_VERIFYPEER), 0)
         curl_easy_setopt(handle, i32(_CURLOPT_SSL_VERIFYHOST), 0)
 
+    # A TLS setting that libcurl rejects stops the request: opt_err replaces the transfer.
+    opt_err: int = 0
+
     # TLS minimum version
     if tls_min == "1.3":
-        curl_easy_setopt(handle, i32(_CURLOPT_SSLVERSION), _CURL_SSLVERSION_TLSv1_3)
-    elif tls_min == "1.2" or tls_min != "":
-        curl_easy_setopt(handle, i32(_CURLOPT_SSLVERSION), _CURL_SSLVERSION_TLSv1_2)
+        opt_err = int(curl_easy_setopt(handle, i32(_CURLOPT_SSLVERSION), _CURL_SSLVERSION_TLSv1_3))
+    elif tls_min != "":
+        opt_err = int(curl_easy_setopt(handle, i32(_CURLOPT_SSLVERSION), _CURL_SSLVERSION_TLSv1_2))
 
     # Cipher suites (Linux + OpenSSL: provides real fingerprint control)
     if ciphers != "":
@@ -265,11 +268,15 @@ def curl_sys_do(
         _split_ciphers_tls12_tls13(ciphers, c12, c13)
         if len(c12) > 0:
             c12_ptr: int = _str_to_ptr(":".join(c12))
-            curl_easy_setopt(handle, i32(_CURLOPT_SSL_CIPHER_LIST), c12_ptr)
+            rc_c12_ptr: int = int(curl_easy_setopt(handle, i32(_CURLOPT_SSL_CIPHER_LIST), c12_ptr))
+            if rc_c12_ptr != 0:
+                opt_err = rc_c12_ptr
             mem.free(c12_ptr)
         if len(c13) > 0:
             c13_ptr: int = _str_to_ptr(":".join(c13))
-            curl_easy_setopt(handle, i32(_CURLOPT_TLS13_CIPHERS), c13_ptr)
+            rc_c13_ptr: int = int(curl_easy_setopt(handle, i32(_CURLOPT_TLS13_CIPHERS), c13_ptr))
+            if rc_c13_ptr != 0:
+                opt_err = rc_c13_ptr
             mem.free(c13_ptr)
 
     # HTTP version
@@ -307,7 +314,9 @@ def curl_sys_do(
         curl_easy_setopt(handle, i32(_CURLOPT_POSTFIELDSIZE_LARGE), len(body))
 
     # Perform the request
-    curl_res: i32 = curl_easy_perform(handle)
+    curl_res: int = opt_err
+    if curl_res == 0:
+        curl_res = int(curl_easy_perform(handle))
 
     # Free resources no longer needed
     if body_block != 0:
@@ -317,13 +326,13 @@ def curl_sys_do(
     mem.free(url_ptr)
     mem.free(method_ptr)
 
-    if int(curl_res) != 0:
+    if curl_res != 0:
         curl_easy_cleanup(handle)
         fclose(body_fp)
         fclose(hdr_fp)
         unlink(body_tmpl)
         unlink(hdr_tmpl)
-        return -int(curl_res)
+        return -curl_res
 
     # Get HTTP status code
     code_buf: int = mem.alloc(8)

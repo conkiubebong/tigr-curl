@@ -1,0 +1,234 @@
+# tests/test_cookies.tg - session cookie scoping, redirects and headers.
+#
+# Needs tests/test_server.ps1 running; its port is the first argument (run_tests.ps1 does both).
+# Made-up hosts such as a.example.test are reached by using the server as a proxy.
+# The expected behaviour is that of curl_cffi (libcurl's cookie engine and redirect handling).
+
+import sys
+import tigr_curl
+
+_pass_count: int = 0
+_fail_count: int = 0
+_proxy: str = ""
+_port: str = ""
+
+def _check(cond: bool, msg: str) -> None:
+    global _pass_count, _fail_count
+    if cond:
+        _pass_count += 1
+        print("PASS  " + msg)
+    else:
+        _fail_count += 1
+        print("FAIL  " + msg)
+
+def _section(name: str) -> None:
+    print("\n--- " + name + " ---")
+
+def _request(url: str) -> tigr_curl.CurlRequest:
+    req: tigr_curl.CurlRequest = tigr_curl.CurlRequest()
+    req.url = url
+    req.proxy = _proxy
+    req.timeout_ms = 10000
+    return req
+
+def _get(s: tigr_curl.CurlSession, url: str) -> tigr_curl.CurlResponse:
+    return s.request(_request(url))
+
+def _field(resp: tigr_curl.CurlResponse, name: str) -> str:
+    """One "name=value;" line of the echo body."""
+    if resp.status != 200:
+        return "<status " + str(resp.status) + ">"
+    for line in resp.body.decode_utf8().split("\n"):
+        if line.startswith(name + "="):
+            return line[len(name) + 1:len(line) - 1]
+    return "<no " + name + ">"
+
+def _expect(resp: tigr_curl.CurlResponse, name: str, want: str, msg: str) -> None:
+    got: str = _field(resp, name)
+    _check(got == want, msg + " (" + name + " is '" + got + "')")
+
+def _sent(s: tigr_curl.CurlSession, url: str, want: str, msg: str) -> None:
+    _expect(_get(s, url), "cookie", want, msg)
+
+def test_host_scope() -> None:
+    _section("a cookie stays with the host that set it")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    _get(s, "http://a.test/set?sc=sid=A")
+    _check(s.cookies.get("sid", "") == "A", "the jar holds the cookie")
+    _sent(s, "http://a.test/echo", "sid=A", "sent back to the same host")
+    _sent(s, "http://b.test/echo", "", "not sent to another host")
+    _sent(s, "http://sub.a.test/echo", "", "host-only: not sent to a subdomain")
+    _get(s, "http://b.test/set?sc=sid=B")
+    _sent(s, "http://b.test/echo", "sid=B", "the second host gets its own cookie")
+    _sent(s, "http://a.test/echo", "sid=A", "the first host keeps its cookie of the same name")
+
+def test_direct_hosts() -> None:
+    _section("host scope without a proxy (127.0.0.1 and localhost)")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    s.get("http://127.0.0.1:" + _port + "/set?sc=sid=A", timeout_ms=10000)
+    _expect(s.get("http://127.0.0.1:" + _port + "/echo", timeout_ms=10000), "cookie", "sid=A", "same host")
+    _expect(s.get("http://localhost:" + _port + "/echo", timeout_ms=10000), "cookie", "", "other host")
+
+def test_domain_attribute() -> None:
+    _section("Domain attribute")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    _get(s, "http://a.example.test/set?sc=d=1%3B%20Domain=.example.test")
+    _sent(s, "http://b.example.test/echo", "d=1", "sent to a sibling subdomain")
+    _sent(s, "http://example.test/echo", "d=1", "sent to the domain itself")
+    _sent(s, "http://badexample.test/echo", "", "not sent to a lookalike host")
+    _sent(s, "http://other.test/echo", "", "not sent to an unrelated host")
+    _get(s, "http://evil.test/set?sc=e=1%3B%20Domain=bank.test")
+    _sent(s, "http://bank.test/echo", "", "a host cannot set a cookie for another domain")
+    _sent(s, "http://evil.test/echo", "", "and that cookie is not kept at all")
+    _get(s, "http://evil.test/set?sc=t=1%3B%20Domain=test")
+    _sent(s, "http://bank.test/echo", "", "a single-label Domain is refused")
+
+def test_path_and_secure() -> None:
+    _section("Path and Secure attributes")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    _get(s, "http://p.test/login?sc=p=1%3B%20Path=/app")
+    _sent(s, "http://p.test/app", "p=1", "sent to the path")
+    _sent(s, "http://p.test/app/x?y=/z", "p=1", "sent below the path")
+    _sent(s, "http://p.test/application", "", "not sent to a longer segment")
+    _sent(s, "http://p.test/", "", "not sent above the path")
+    _get(s, "http://q.test/dir/page?sc=q=1")
+    _sent(s, "http://q.test/dir/other", "q=1", "default path: same directory")
+    _sent(s, "http://q.test/other", "", "default path: not outside the directory")
+    _get(s, "http://q.test/dir/page?sc=q=2%3B%20Path=/")
+    _sent(s, "http://q.test/dir/page", "q=1; q=2", "the longer path comes first")
+    _get(s, "http://plain.test/set?sc=sec=1%3B%20Secure")
+    _sent(s, "http://plain.test/echo", "", "Secure set over plain http is refused")
+
+def test_expiry() -> None:
+    _section("Max-Age and Expires")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    _get(s, "http://x.test/set?sc=a=1&sc=b=2&sc=c=3%3B%20Max-Age=600&sc=d=4%3B%20Expires=Fri,%2001%20Jan%202100%2000:00:00%20GMT")
+    _sent(s, "http://x.test/echo", "a=1; b=2; c=3; d=4", "live cookies are sent")
+    _get(s, "http://x.test/set?sc=a=%3B%20Max-Age=0&sc=b=%3B%20Expires=Thu,%2001%20Jan%201970%2000:00:00%20GMT")
+    _sent(s, "http://x.test/echo", "c=3; d=4", "expired cookies are removed")
+    _check("a" not in s.cookies and "b" not in s.cookies, "and leave the jar")
+
+def test_redirect_cookies() -> None:
+    _section("cookies across redirects")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    r: tigr_curl.CurlResponse = _get(s, "http://r.test/login?code=302&sc=auth=1&to=/home")
+    _expect(r, "cookie", "auth=1", "cookie set by a redirect is sent on the next hop")
+    _check(s.cookies.get("auth", "") == "1", "and is stored in the jar")
+    _check(r.url == "http://r.test/home", "resp.url is the final URL (" + r.url + ")")
+    r = _get(s, "http://r.test/out?code=302&to=http://s.test/echo")
+    _expect(r, "cookie", "", "jar cookies do not follow a redirect to another host")
+    r = _get(s, "http://s.test/back?code=302&sc=other=2&to=http://r.test/echo")
+    _expect(r, "cookie", "auth=1", "each hop gets the cookies of its own host")
+    _sent(s, "http://s.test/echo", "other=2", "the first hop's cookie belongs to the first host")
+    req: tigr_curl.CurlRequest = _request("http://n.test/login?code=302&sc=n=1&to=/home")
+    req.follow_redirects = False
+    r = s.request(req)
+    _check(r.status == 302, "follow_redirects=False returns the 3xx")
+    _check(s.cookies.get("n", "") == "1", "and keeps its cookie")
+    req = _request("http://c.test/login?code=302&sc=k=1&to=/home")
+    _expect(tigr_curl.curl_request(req), "cookie", "k=1", "curl_request keeps cookies between hops too")
+
+def test_request_cookies() -> None:
+    _section("per-request cookies")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    _get(s, "http://a.test/set?sc=n=jar")
+    req: tigr_curl.CurlRequest = _request("http://a.test/echo")
+    req.cookies["n"] = "req"
+    _expect(s.request(req), "cookie", "n=req", "req.cookies replaces the jar cookie of the same name")
+    _sent(s, "http://a.test/echo", "n=jar", "and is not stored")
+    req = _request("http://a.test/go?code=302&to=http://b.test/echo")
+    req.cookies["t"] = "secret"
+    _expect(tigr_curl.curl_request(req), "cookie", "", "curl_request: not sent to another host on redirect")
+    _expect(s.request(req), "cookie", "", "session: not sent to another host on redirect")
+    req = _request("http://a.test/go?code=302&to=/echo")
+    req.cookies["t"] = "secret"
+    _expect(tigr_curl.curl_request(req), "cookie", "t=secret", "kept on a redirect on the same host")
+
+def test_hand_filled_jar() -> None:
+    _section("cookies put into the jar by hand")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    s.cookies["h"] = "1"
+    _sent(s, "http://a.test/echo", "h=1", "sent to the host of the request")
+    _expect(_get(s, "http://a.test/go?code=302&to=http://b.test/echo"), "cookie", "", "not carried to another host by a redirect")
+    _get(s, "http://a.test/set?sc=h=server")
+    _sent(s, "http://a.test/echo", "h=server", "the server's cookie wins on its host")
+    _sent(s, "http://b.test/echo", "h=1", "the hand value is still used elsewhere")
+    s.cookies["h"] = "2"
+    _sent(s, "http://a.test/echo", "h=2", "assigning again replaces the server cookie")
+    s.cookies.clear()
+    _sent(s, "http://a.test/echo", "", "clear() empties the jar")
+
+def test_explicit_headers() -> None:
+    _section("caller headers")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    req: tigr_curl.CurlRequest = _request("http://a.test/echo")
+    req.headers["Cookie"] = "mine=1"
+    req.headers["Authorization"] = "Bearer t"
+    req.headers["X-Trace"] = "7"
+    r: tigr_curl.CurlResponse = s.request(req)
+    _expect(r, "cookie", "mine=1", "an explicit Cookie header is sent")
+    _expect(r, "authorization", "Bearer t", "an explicit Authorization header is sent")
+    req.url = "http://a.test/go?code=302&to=/echo"
+    r = s.request(req)
+    _expect(r, "cookie", "mine=1", "Cookie header kept on a same-origin redirect")
+    _expect(r, "authorization", "Bearer t", "Authorization kept on a same-origin redirect")
+    req.url = "http://a.test/go?code=302&to=http://b.test/echo"
+    r = s.request(req)
+    _expect(r, "cookie", "", "Cookie header dropped on a cross-origin redirect")
+    _expect(r, "authorization", "", "Authorization dropped on a cross-origin redirect")
+    _expect(r, "x-trace", "7", "other headers are kept")
+    r = tigr_curl.curl_request(req)
+    _expect(r, "authorization", "", "curl_request drops Authorization too")
+    _check(req.headers["Cookie"] == "mine=1" and req.method == "GET", "the request object is not changed")
+
+def _redirected(method: str, code: str) -> tigr_curl.CurlResponse:
+    req: tigr_curl.CurlRequest = _request("http://m.test/go?code=" + code + "&to=/echo")
+    req.method = method
+    req.body = [u8(104), u8(105)]
+    req.headers["Content-Type"] = "text/x"
+    return tigr_curl.curl_request(req)
+
+def test_redirect_rules() -> None:
+    _section("redirect rules")
+    for code in ["301", "302", "303"]:
+        r: tigr_curl.CurlResponse = _redirected("POST", code)
+        _expect(r, "method", "GET", "POST " + code + " becomes GET")
+        _expect(r, "body", "", "without a body")
+    for code2 in ["307", "308"]:
+        r2: tigr_curl.CurlResponse = _redirected("POST", code2)
+        _expect(r2, "method", "POST", "POST " + code2 + " stays POST")
+        _expect(r2, "body", "hi", "with its body")
+    r3: tigr_curl.CurlResponse = _redirected("PUT", "303")
+    _expect(r3, "method", "PUT", "PUT keeps its name (as curl_cffi)")
+    _expect(r3, "body", "", "but loses the body")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    _expect(_get(s, "http://m.test/a/b/c?code=302&to=../d"), "path", "/a/d", "relative Location")
+    _expect(_get(s, "http://m.test/a?code=302&to=//n.test/e"), "host", "n.test", "scheme-relative Location")
+    loop: tigr_curl.CurlResponse = _get(s, "http://m.test/loop?code=302&to=/loop%3Fcode%3D302%26to%3D%252Floop%253Fcode%253D302")
+    _check(loop.status == 200 or loop.status == 302 or loop.status == -1, "a short chain ends")
+    endless: tigr_curl.CurlResponse = _get(s, "http://m.test/self?code=302&to=")
+    _check(endless.status == 302 or endless.status == -1, "an empty Location does not hang")
+
+def main() -> None:
+    global _proxy, _port
+    _port = sys.argv[len(sys.argv) - 1]   # a Linux build has no program name in argv
+    _proxy = "http://127.0.0.1:" + _port
+    test_host_scope()
+    test_direct_hosts()
+    test_domain_attribute()
+    test_path_and_secure()
+    test_expiry()
+    test_redirect_cookies()
+    test_request_cookies()
+    test_hand_filled_jar()
+    test_explicit_headers()
+    test_redirect_rules()
+
+    total: int = _pass_count + _fail_count
+    print("\nResults: " + str(_pass_count) + "/" + str(total) + " passed")
+    if _fail_count > 0 or total == 0:
+        print("FAILED")
+        sys.exit(1)
+    print("OK")
+
+main()

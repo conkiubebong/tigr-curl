@@ -1,13 +1,16 @@
 # tests/test_curl.tg — unit tests for tigr-curl.
 #
 # Tests are split into structural tests (no network required) and optional
-# live network tests (require internet access, skipped when CURL_TEST_NET=0).
+# live network tests (require internet access), run with the --net argument.
 # Run with:
 #   daomai run tests/test_curl.tg
 # or via the test runner:
 #   powershell -NoProfile -File tests/run_tests.ps1
 
+import sys
 import tigr_curl
+from tigr_curl.curl_core import _store_cookie, _request_cookie_header
+from tigr_curl.curl_cookies import _parse_url, _resolve_url, _parse_set_cookie, _date_seconds
 
 _pass_count: int = 0
 _fail_count: int = 0
@@ -132,7 +135,60 @@ def test_session_cookies() -> None:
     _check(s.cookies["user"] == "bob", "overwrite cookie value")
 
 
+def _set_from(s: tigr_curl.CurlSession, url: str, set_cookie: str) -> None:
+    for c in _parse_set_cookie(set_cookie, _parse_url(url), ""):
+        _store_cookie(s, c, url.startswith("https://"))
+
+
+def _header_for(s: tigr_curl.CurlSession, url: str) -> str:
+    own: dict[str, str] = {}
+    return _request_cookie_header(s, _parse_url(url), "", own, False)
+
+
+def test_cookie_rules() -> None:
+    _section("Cookie rules that need https or unusual URLs")
+    s: tigr_curl.CurlSession = tigr_curl.curl_session()
+    _set_from(s, "https://bank.test/", "t=1; Secure")
+    _check(_header_for(s, "https://bank.test/") == "t=1", "Secure cookie sent over https")
+    _check(_header_for(s, "http://bank.test/") == "", "and not over http")
+    _set_from(s, "http://bank.test/", "t=evil")
+    _check(_header_for(s, "https://bank.test/") == "t=1", "http cannot replace a Secure cookie")
+    _set_from(s, "https://bank.test/", "__Host-a=1; Secure; Path=/; Domain=bank.test")
+    _set_from(s, "https://bank.test/", "__Secure-b=1")
+    _check(_header_for(s, "https://bank.test/") == "t=1", "__Host- and __Secure- rules are enforced")
+    for url in ["https://bank.test@evil.test/", "https://evil.test\\@bank.test/", "https://bank%2etest/", "https://evil.test?@bank.test/", "https://evil.test#@bank.test/"]:
+        _check(_header_for(s, url) == "", "no jar cookie for " + url)
+    _check(_header_for(s, "https://BANK.test:8443/x?y") == "t=1", "host case and port do not matter")
+
+    _section("Cookie dates")
+    _check(_date_seconds("Thu, 01 Jan 1970 00:00:10 GMT") == 10.0, "RFC 1123 date")
+    _check(_date_seconds("Sunday, 06-Nov-94 08:49:37 GMT") == 784111777.0, "RFC 850 date")
+    _check(_date_seconds("Sun Nov  6 08:49:37 1994") == 784111777.0, "asctime date")
+    _check(_date_seconds("Tue, 29 Feb 2000 00:00:00 GMT") == 951782400.0, "leap day")
+    _check(_date_seconds("soon") < 0.0, "unreadable date is ignored")
+
+    _section("Location resolution")
+    base: str = "https://a.test:8443/x/y?q=1"
+    _check(_resolve_url(base, "z") == "https://a.test:8443/x/z", "relative")
+    _check(_resolve_url(base, "../../../z") == "https://a.test:8443/z", "dot segments")
+    _check(_resolve_url(base, "/z?k=/../w") == "https://a.test:8443/z?k=/../w", "query is left alone")
+    _check(_resolve_url(base, "?p=2") == "https://a.test:8443/x/y?p=2", "query only")
+    _check(_resolve_url(base, "//b.test") == "https://b.test/", "scheme-relative")
+    _check(_resolve_url(base, "HTTP://b.test?n#f") == "http://b.test/?n", "absolute, fragment removed")
+    _check(_resolve_url(base, "file:///etc/passwd") == "", "other schemes are refused")
+
+
+def test_unknown_tls_min() -> None:
+    _section("Unknown tls_min fails closed")
+    req: tigr_curl.CurlRequest = tigr_curl.CurlRequest()
+    req.url = "https://example.invalid/"
+    req.tls_min = "TLSv1.3"
+    _check(tigr_curl.curl_request(req).status == -1, "no request is made")
+
+
 def run_structural() -> None:
+    test_cookie_rules()
+    test_unknown_tls_min()
     test_request_defaults()
     test_response_defaults()
     test_session_defaults()
@@ -144,7 +200,7 @@ def run_structural() -> None:
 
 
 # ---- Live network tests (requires internet) ---------------------------------
-# These are separated so the CI can skip them when CURL_TEST_NET is not set.
+# Run only when the program gets the --net argument.
 
 def test_live_get(base_url: str) -> None:
     _section("Live GET " + base_url + "/get")
@@ -182,6 +238,8 @@ def test_live_session(base_url: str) -> None:
     # Read it back via /cookies
     r2: tigr_curl.CurlResponse = s.get(base_url + "/cookies", timeout_ms=15000)
     _check(r2.status == 200, "cookie read request returns 200")
+    _check(s.cookies.get("foo", "") == "bar", "the cookie set by the redirect is in the jar")
+    _check("\"foo\": \"bar\"" in r2.body.decode_utf8(), "and is sent back")
 
 
 def run_network(base_url: str) -> None:
@@ -197,15 +255,16 @@ def run_network(base_url: str) -> None:
 def main() -> None:
     run_structural()
 
-    # Uncomment to run live tests (requires internet and httpbin.org):
-    # run_network("https://httpbin.org")
+    # --net also runs the live tests (requires internet and httpbin.org).
+    if "--net" in sys.argv:
+        run_network("https://httpbin.org")
 
     print("\n========================================")
     total: int = _pass_count + _fail_count
     print("Results: " + str(_pass_count) + "/" + str(total) + " passed")
-    if _fail_count > 0:
+    if _fail_count > 0 or total == 0:
         print("FAILED")
-    else:
-        print("OK")
+        sys.exit(1)
+    print("OK")
 
 main()

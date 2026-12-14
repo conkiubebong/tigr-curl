@@ -5,7 +5,7 @@
 | [Getting started](getting-started.md) | install, first GET and POST, imports |
 | [Requests](requests.md) | `CurlRequest` fields, headers, timeouts, redirects, proxy |
 | [Responses and errors](responses-and-errors.md) | `CurlResponse`, status `-1`, headers, encoding |
-| [Sessions and cookies](sessions.md) | `CurlSession` and what its cookie jar does not do |
+| [Sessions and cookies](sessions.md) | `CurlSession` and which cookies are sent where |
 | [TLS and impersonation](tls-and-impersonation.md) | certificate checks, TLS version, HTTP/2, browser presets |
 | [Platforms](platforms.md) | Windows and Linux backends, selecting the Linux one |
 | [Troubleshooting](troubleshooting.md) | common failures |
