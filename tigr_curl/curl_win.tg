@@ -1,4 +1,4 @@
-# tigr_curl/curl_win.tg — WinHttp backend for tigr-curl. Windows x64 only.
+# tigr_curl/curl_win.tg — WinHttp backend for tigr_curl. Windows x64 only.
 #
 # LIMITATION (documented): TLS impersonation on Windows (WinHttp / Schannel) can set
 # the minimum TLS version and ask for HTTP/2, but it cannot change the cipher suite
@@ -265,7 +265,7 @@ def curl_sys_do(
         access_type = _WINHTTP_ACCESS_TYPE_NAMED_PROXY
         proxy_ptr = _wide_block(proxy)
 
-    agent_ptr: int = _wide_block("tigr-curl/0.1.0")
+    agent_ptr: int = _wide_block("tigr_curl/0.1.0")
     h_session: int = WinHttpOpen(agent_ptr, u32(access_type), proxy_ptr, 0, u32(0))
     mem.free(agent_ptr)
     if proxy_ptr != 0:

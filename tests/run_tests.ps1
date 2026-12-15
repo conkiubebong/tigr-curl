@@ -8,7 +8,7 @@
 # Note: tests are compiled to native .exe because tigr_curl uses @extern (WinHttp/libcurl FFI).
 
 param(
-    [string]$Daomai = $(if ($env:DAOMAI) { $env:DAOMAI } else { 'e:\github\Tigr\work\release\v0.2.4\payload\daomai.exe' }),
+    [string]$Daomai = $(if ($env:DAOMAI) { $env:DAOMAI } else { 'daomai' }),
     [switch]$Net
 )
 
@@ -26,7 +26,7 @@ Write-Host "=== tigr_curl tests ===" -ForegroundColor Cyan
 Write-Host "daomai : $Daomai"
 Write-Host "root   : $Root"
 
-$Tmp = Join-Path ([IO.Path]::GetTempPath()) ('tigr-curl-tests-' + [Guid]::NewGuid().ToString('N'))
+$Tmp = Join-Path ([IO.Path]::GetTempPath()) ('tigr_curl-tests-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force $Tmp | Out-Null
 
 $Paths = @('--path', $Root, '--path', "$Root\tests")

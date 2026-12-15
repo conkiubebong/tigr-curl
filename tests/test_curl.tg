@@ -1,4 +1,4 @@
-# tests/test_curl.tg — unit tests for tigr-curl.
+# tests/test_curl.tg — unit tests for tigr_curl.
 #
 # Tests are split into structural tests (no network required) and optional
 # live network tests (require internet access), run with the --net argument.
@@ -106,7 +106,7 @@ def test_version_string() -> None:
     _section("curl_version")
     v: str = tigr_curl.curl_version()
     _check(len(v) > 0, "curl_version returns non-empty string")
-    _check("tigr-curl" in v, "version string contains 'tigr-curl'")
+    _check("tigr_curl" in v, "version string contains 'tigr_curl'")
     # Should name the platform backend
     _check("windows" in v or "linux" in v, "version names the platform")
 

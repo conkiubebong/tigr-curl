@@ -441,4 +441,4 @@ def curl_session() -> CurlSession:
 
 def curl_version() -> str:
     """Return a version string identifying the backend in use."""
-    return "tigr-curl/0.1.0 (" + CURL_SYS_NAME + ")"
+    return "tigr_curl/0.1.0 (" + CURL_SYS_NAME + ")"

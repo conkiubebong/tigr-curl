@@ -1,4 +1,4 @@
-# tigr_curl_sys.tg — platform backend selector for tigr-curl.
+# tigr_curl_sys.tg — platform backend selector for tigr_curl.
 #
 # This file is the DEFAULT selection: Windows x64 (WinHttp). A program that
 # targets Linux selects the libcurl backend by placing its own file with this

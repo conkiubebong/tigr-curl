@@ -1,4 +1,4 @@
-# tigr_curl/curl_linux.tg — libcurl backend for tigr-curl. Linux x86-64.
+# tigr_curl/curl_linux.tg — libcurl backend for tigr_curl. Linux x86-64.
 #
 # Uses libcurl.so.4 (available on every mainstream Linux distro) for HTTP/HTTPS.
 # TLS impersonation with `impersonate = "chrome"/"firefox"/"edge"` sets the actual
@@ -200,12 +200,12 @@ def curl_sys_do(
     Returns 0 on success (CURLcode 0) or the negative CURLcode on error."""
 
     # Create temp files for body and headers
-    body_tmpl: list[u8] = "/tmp/tigr-curl-body-XXXXXX".encode_utf8z()
+    body_tmpl: list[u8] = "/tmp/tigr_curl-body-XXXXXX".encode_utf8z()
     body_fd: i32 = mkstemp(body_tmpl)
     if int(body_fd) < 0:
         return -1   # could not create temp file
 
-    hdr_tmpl: list[u8] = "/tmp/tigr-curl-hdr-XXXXXX".encode_utf8z()
+    hdr_tmpl: list[u8] = "/tmp/tigr_curl-hdr-XXXXXX".encode_utf8z()
     hdr_fd: i32 = mkstemp(hdr_tmpl)
     if int(hdr_fd) < 0:
         unlink(body_tmpl)

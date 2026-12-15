@@ -1,4 +1,4 @@
-# tigr_curl/__init__.tg — public entry point for tigr-curl.
+# tigr_curl/__init__.tg — public entry point for tigr_curl.
 #
 # Import this module with:
 #     import tigr_curl

@@ -1,6 +1,10 @@
 {
   "name": "tigr_curl",
   "description": "HTTP/HTTPS client with TLS control and browser impersonation presets for Tigr (WinHttp on Windows, libcurl on Linux).",
+  "summary": "HTTP/HTTPS client with cookie session and TLS control, using WinHttp on Windows and libcurl on Linux.",
+  "domain": "http-web",
+  "use_when": "Make HTTPS requests quickly with system TLS; for browser TLS fingerprints use tigr_curl_impersonate.",
+  "keywords": ["curl", "http client", "https", "tls", "winhttp", "libcurl", "request", "session"],
   "latest": "v0.2.0",
   "versions": {
     "v0.1.0": {
