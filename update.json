@@ -4,8 +4,17 @@
   "summary": "HTTP/HTTPS client with cookie session and TLS control, using WinHttp on Windows and libcurl on Linux.",
   "domain": "http-web",
   "use_when": "Make HTTPS requests quickly with system TLS; for browser TLS fingerprints use tigr_curl_impersonate.",
-  "keywords": ["curl", "http client", "https", "tls", "winhttp", "libcurl", "request", "session"],
-  "latest": "v0.2.0",
+  "keywords": [
+    "curl",
+    "http client",
+    "https",
+    "tls",
+    "winhttp",
+    "libcurl",
+    "request",
+    "session"
+  ],
+  "latest": "v0.2.1",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-curl/releases/download/v0.1.0/tigr-curl-v0.1.0.zip",
@@ -34,6 +43,12 @@
     "v0.2.0": {
       "url": "https://github.com/conkiubebong/tigr_curl/releases/download/v0.2.0/tigr_curl-v0.2.0.zip",
       "sha256": "c20d2f4276e8bbb602fb3928261f48436cd5c1dbb79249fe70098820ffaa3370",
+      "date": "2026-12-15",
+      "dependencies": {}
+    },
+    "v0.2.1": {
+      "url": "https://github.com/conkiubebong/tigr_curl/releases/download/v0.2.1/tigr_curl-v0.2.1.zip",
+      "sha256": "03fd17a078dd1a50732fba4f8b41dc7d1ece1fec6fbb1c8898650e97fa7be85f",
       "date": "2026-12-15",
       "dependencies": {}
     }
