@@ -1,7 +1,7 @@
 {
   "name": "tigr_curl",
   "description": "HTTP/HTTPS client with TLS control and browser impersonation presets for Tigr (WinHttp on Windows, libcurl on Linux).",
-  "latest": "v0.1.3",
+  "latest": "v0.2.0",
   "versions": {
     "v0.1.0": {
       "url": "https://github.com/conkiubebong/tigr-curl/releases/download/v0.1.0/tigr-curl-v0.1.0.zip",
@@ -25,6 +25,12 @@
       "url": "https://github.com/conkiubebong/tigr-curl/releases/download/v0.1.3/tigr-curl-v0.1.3.zip",
       "sha256": "2890b9420e6a87262109b4bc772abaeb0d202d568d3cad8088f72233e4cd980e",
       "date": "2026-12-12",
+      "dependencies": {}
+    },
+    "v0.2.0": {
+      "url": "https://github.com/conkiubebong/tigr_curl/releases/download/v0.2.0/tigr_curl-v0.2.0.zip",
+      "sha256": "c20d2f4276e8bbb602fb3928261f48436cd5c1dbb79249fe70098820ffaa3370",
+      "date": "2026-12-15",
       "dependencies": {}
     }
   },
