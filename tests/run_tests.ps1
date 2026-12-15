@@ -1,4 +1,4 @@
-# tests/run_tests.ps1 — build and run tigr-curl tests (Windows x64 native).
+# tests/run_tests.ps1 — build and run tigr_curl tests (Windows x64 native).
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File tests\run_tests.ps1
@@ -22,7 +22,7 @@ if (-not (Test-Path $Daomai)) {
     exit 1
 }
 
-Write-Host "=== tigr-curl tests ===" -ForegroundColor Cyan
+Write-Host "=== tigr_curl tests ===" -ForegroundColor Cyan
 Write-Host "daomai : $Daomai"
 Write-Host "root   : $Root"
 

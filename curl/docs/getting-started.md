@@ -3,7 +3,7 @@
 ## Install
 
 ```
-daomai install tigr-curl
+daomai install tigr_curl
 ```
 
 The module has no Tigr dependencies. On Windows it calls the system `winhttp.dll`. On Linux it needs `libcurl.so.4` and one extra file, described in [Platforms](platforms.md).
@@ -31,7 +31,7 @@ The examples in these pages use `tigr_curl`, so they run on the released module 
 from tigr_curl import curl_get, curl_version, CurlResponse
 
 def main() -> None:
-    print(curl_version())                 # tigr-curl/0.1.0 (windows) or (linux)
+    print(curl_version())                 # tigr_curl/0.1.0 (windows) or (linux)
     resp: CurlResponse = curl_get("https://example.com/", timeout_ms=15000)
     print(str(resp.status))
     print(str(len(resp.body)) + " bytes")

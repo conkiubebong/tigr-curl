@@ -2,7 +2,7 @@
 
 ## Capabilities
 
-Distribution `tigr-curl` exposes `import tigr_curl` (and `import curl`, from the release after v0.1.3). Release-verified target: windows-x64. See the [documentation](docs/README.md).
+Distribution `tigr_curl` exposes `import tigr_curl` (and `import curl`, from the release after v0.1.3). Release-verified target: windows-x64. See the [documentation](docs/README.md).
 
 | Capability | Public API | Windows (WinHttp) | Linux (libcurl) |
 | --- | --- | --- | --- |

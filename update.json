@@ -1,5 +1,5 @@
 {
-  "name": "tigr-curl",
+  "name": "tigr_curl",
   "description": "HTTP/HTTPS client with TLS control and browser impersonation presets for Tigr (WinHttp on Windows, libcurl on Linux).",
   "latest": "v0.1.3",
   "versions": {
@@ -29,6 +29,7 @@
     }
   },
   "imports": [
+    "curl",
     "tigr_curl",
     "tigr_curl_sys"
   ],

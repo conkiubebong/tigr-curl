@@ -1,4 +1,4 @@
-# tigr-curl documentation
+# tigr_curl documentation
 
 | Page | Read it for |
 |---|---|

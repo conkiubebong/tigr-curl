@@ -1,11 +1,11 @@
-# tigr-curl
+# tigr_curl
 
 HTTP/HTTPS client for Tigr with a cookie-sharing session and TLS settings. It uses WinHttp on Windows x64 and libcurl on Linux x64. Some TLS settings work on one backend only, and the browser presets do not reproduce a browser fingerprint; check [TLS and impersonation](curl/docs/tls-and-impersonation.md) before relying on them.
 
 ## Install
 
 ```
-daomai install tigr-curl
+daomai install tigr_curl
 ```
 
 Linux programs also need a one-line backend file next to their source; see [Platforms](curl/docs/platforms.md).

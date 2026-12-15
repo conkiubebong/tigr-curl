@@ -30,7 +30,7 @@ Because the file sits next to the program, remove or rename it before building t
 |---|---|---|
 | URL schemes | `http`, `https` only; anything else gives `-1` | what libcurl accepts; `example.com` without a scheme is requested over HTTP |
 | Credentials in the URL (`user:password@host`) | not supported | handled by libcurl |
-| `User-Agent` | `tigr-curl/0.1.0` | none added by this module |
+| `User-Agent` | `tigr_curl/0.1.0` | none added by this module |
 | `Content-Type` for a body, when not set | none | `application/x-www-form-urlencoded` |
 | Timeout | per phase | whole transfer |
 | Temporary files | none | response headers and body pass through files in `/tmp`, removed afterwards |
